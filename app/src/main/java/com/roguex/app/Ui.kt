@@ -75,24 +75,49 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val Bg = Color(0xFF0A0E14)
-private val CardBg = Color(0xFF131A24)
-private val Accent = Color(0xFF00D1FF)
-private val Good = Color(0xFF3DDC84)
-private val Warn = Color(0xFFFFB300)
+private val Bg = Color(0xFF050B18)
+private val CardBg = Color(0xFF0C1A33)
+private val Accent = Color(0xFF2DB8FF)
+private val Good = Color(0xFF39E36B)
+private val Warn = Color(0xFFFFA726)
 private val Bad = Color(0xFFFF5252)
-private val Dim = Color(0xFF8A97A8)
+private val Dim = Color(0xFF8FA6C4)
 private const val MY_VIN = "5N1AT2MV4KC809849"
 
 private fun fmtDate(t: Long): String = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(t))
 
 @Composable
-fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier.clip(RoundedCornerShape(16.dp)).background(CardBg).padding(14.dp), content = content)
+fun Panel(
+    modifier: Modifier = Modifier,
+    arrangement: Arrangement.Vertical = Arrangement.Top,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier.clip(shape)
+            .background(Brush.verticalGradient(listOf(Color(0xFF10264A), Color(0xFF081428))))
+            .border(1.dp, Brush.verticalGradient(listOf(Color(0xB32F8CFF), Color(0x80123A73))), shape)
+            .padding(14.dp),
+        verticalArrangement = arrangement,
+        content = content
+    )
 }
 
 @Composable
@@ -101,6 +126,13 @@ fun Empty(msg: String) {
         Text(msg, color = Dim, fontSize = 16.sp, textAlign = TextAlign.Center)
     }
 }
+
+// ------------------------------------------------------------------ shell
+private val NAV = listOf(
+    "🏠" to "الرئيسية", "⚙️" to "بيانات المحرك", "⚠️" to "الأعطال", "❤️" to "الصحة", "🩺" to "الأعراض",
+    "🛠️" to "الصيانة", "📦" to "قطع الغيار", "⚡" to "الكهرباء", "📍" to "الحساسات", "🕘" to "السجل",
+    "📡" to "الاتصال"
+)
 
 @Composable
 fun RogueApp(vm: AppVm) {
@@ -112,51 +144,28 @@ fun RogueApp(vm: AppVm) {
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Surface(Modifier.fillMaxSize(), color = Bg, contentColor = Color.White) {
-                var tab by remember { mutableIntStateOf(0) }
-                val navItems = listOf(
-                    "▦" to "الرئيسية", "⚠" to "الأعطال", "♥" to "الصحة", "⌕" to "الأعراض",
-                    "⚒" to "الصيانة", "◷" to "السجل", "⌁" to "الاتصال"
-                )
-                Row(Modifier.fillMaxSize()) {
-                    Column(
-                        Modifier.width(104.dp).fillMaxHeight()
-                            .background(Color(0xFF0B111B))
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 8.dp, vertical = 12.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        Box(
-                            Modifier.padding(bottom = 8.dp).size(54.dp)
-                                .clip(RoundedCornerShape(17.dp)).background(Color(0xFF102B40)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("RX", color = Accent, fontWeight = FontWeight.Black, fontSize = 21.sp)
-                        }
-                        Text("ROGUE X", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                        Text("VEHICLE SYSTEM", color = Dim, fontSize = 7.sp, textAlign = TextAlign.Center)
-                        Spacer(Modifier.height(8.dp))
-                        HorizontalDivider(color = Color(0xFF202D3C), thickness = 1.dp)
-                        Spacer(Modifier.height(4.dp))
-                        navItems.forEachIndexed { i, (ic, lb) ->
-                            RogueNavButton(icon = ic, label = lb, selected = tab == i) { tab = i }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Box(Modifier.fillMaxWidth().padding(top = 5.dp), contentAlignment = Alignment.Center) {
-                            Text("2019 • AWD", color = Dim, fontSize = 8.sp)
-                        }
-                    }
-                    Column(Modifier.weight(1f).fillMaxHeight().padding(12.dp)) {
-                        Header(vm)
-                        Spacer(Modifier.height(8.dp))
-                        Box(Modifier.weight(1f)) {
+                var tab by remember { mutableIntStateOf(10) }
+                val connected by vm.connected.collectAsState()
+                LaunchedEffect(connected) { if (connected) tab = 0 }
+                Column(
+                    Modifier.fillMaxSize()
+                        .background(Brush.verticalGradient(listOf(Color(0xFF040913), Color(0xFF0A1B3A))))
+                ) {
+                    TopBar(vm)
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                        NavRail(tab) { tab = it }
+                        Box(Modifier.weight(1f).fillMaxHeight().padding(10.dp)) {
                             when (tab) {
                                 0 -> Dashboard(vm)
-                                1 -> FaultsScreen(vm)
-                                2 -> HealthScreen(vm)
-                                3 -> SymptomsScreen()
-                                4 -> MaintScreen(vm)
-                                5 -> HistoryScreen(vm)
+                                1 -> EngineScreen(vm)
+                                2 -> FaultsScreen(vm)
+                                3 -> HealthScreen(vm)
+                                4 -> SymptomsScreen()
+                                5 -> MaintScreen(vm)
+                                6 -> PartsScreen()
+                                7 -> FusesScreen()
+                                8 -> SensorsScreen()
+                                9 -> HistoryScreen(vm)
                                 else -> ConnectScreen(vm)
                             }
                         }
@@ -168,48 +177,61 @@ fun RogueApp(vm: AppVm) {
 }
 
 @Composable
-private fun RogueNavButton(icon: String, label: String, selected: Boolean, onClick: () -> Unit) {
-    val tile = if (selected) Color(0xFF12334A) else Color.Transparent
-    val iconBg = if (selected) Color(0xFF07506A) else Color(0xFF172231)
+fun NavRail(sel: Int, onSel: (Int) -> Unit) {
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
-            .background(tile).clickable(onClick = onClick).padding(vertical = 9.dp, horizontal = 3.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+        Modifier.width(104.dp).fillMaxHeight().padding(horizontal = 8.dp, vertical = 8.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Box(
-            Modifier.size(37.dp).clip(RoundedCornerShape(12.dp)).background(iconBg),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(icon, color = if (selected) Color.White else Color(0xFF9AAABD), fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        NAV.forEachIndexed { i, (ic, lb) ->
+            val on = i == sel
+            val shape = RoundedCornerShape(14.dp)
+            val fill = if (on) Brush.verticalGradient(listOf(Color(0xFF2E9BFF), Color(0xFF0B5AD6)))
+            else Brush.verticalGradient(listOf(Color(0xFF10213F), Color(0xFF0A1630)))
+            Column(
+                Modifier.fillMaxWidth().clip(shape).background(fill)
+                    .border(1.dp, if (on) Color(0xFF8CD3FF) else Color(0xFF1B3A6B), shape)
+                    .clickable { onSel(i) }.padding(vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(ic, fontSize = 26.sp)
+                Text(lb, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            }
         }
-        Text(
-            label,
-            color = if (selected) Color(0xFF55DFFF) else Color(0xFF9AAABD),
-            fontSize = 9.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            maxLines = 1
-        )
-        if (selected) Box(Modifier.size(width = 17.dp, height = 3.dp).clip(CircleShape).background(Accent))
     }
 }
 
 @Composable
-fun Header(vm: AppVm) {
+fun TopBar(vm: AppVm) {
     val st by vm.status.collectAsState()
     val c by vm.connected.collectAsState()
     val mil by vm.mil.collectAsState()
     val odo by vm.odo.collectAsState()
     val busy by vm.busy.collectAsState()
+    val time by produceState("") {
+        while (true) {
+            value = SimpleDateFormat("hh:mm a", Locale.US).format(Date())
+            delay(15_000)
+        }
+    }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CardBg)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color(0xFF0D1E3D), Color(0xFF060F20))))
+            .padding(horizontal = 18.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(Modifier.size(10.dp).clip(CircleShape).background(if (c) Good else Bad))
-        Spacer(Modifier.width(8.dp))
-        Text(st, Modifier.weight(1f), fontSize = 13.sp)
+        Text(time, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.weight(1f))
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text("ROGUE ", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, fontStyle = FontStyle.Italic)
+                    Text("X", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, fontStyle = FontStyle.Italic, color = Bad)
+                }
+                Text("NISSAN ROGUE 2019", fontSize = 11.sp, letterSpacing = 3.sp, color = Dim)
+            }
+        }
+        Spacer(Modifier.weight(1f))
         if (busy) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             Spacer(Modifier.width(8.dp))
@@ -219,26 +241,57 @@ fun Header(vm: AppVm) {
             Spacer(Modifier.width(10.dp))
         }
         Text("$odo كم", color = Dim, fontSize = 12.sp)
+        Spacer(Modifier.width(12.dp))
+        Box(Modifier.size(10.dp).clip(CircleShape).background(if (c) Good else Bad))
+        Spacer(Modifier.width(6.dp))
+        Text(st, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 230.dp))
     }
 }
 
 // ------------------------------------------------------------------ gauges
 @Composable
-fun Gauge(label: String, value: Double?, min: Double, max: Double, unit: String, color: Color, dia: Dp = 150.dp, decimals: Int = 0) {
+fun Gauge(
+    label: String, value: Double?, min: Double, max: Double, unit: String, color: Color,
+    dia: Dp = 150.dp, decimals: Int = 0, color2: Color = color, icon: String = ""
+) {
     val frac = (((value ?: min) - min) / (max - min)).coerceIn(0.0, 1.0).toFloat()
     Box(Modifier.size(dia), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
-            val stroke = 14.dp.toPx()
-            val d = this.size.minDimension - stroke
-            val tl = Offset(stroke / 2, stroke / 2)
-            drawArc(Color(0x22FFFFFF), 135f, 270f, false, topLeft = tl, size = Size(d, d),
-                style = Stroke(stroke, cap = StrokeCap.Round))
-            if (frac > 0f) drawArc(color, 135f, 270f * frac, false, topLeft = tl, size = Size(d, d),
-                style = Stroke(stroke, cap = StrokeCap.Round))
+            val stroke = dia.toPx() * 0.09f
+            val pad = stroke * 0.8f
+            val d = this.size.minDimension - pad * 2
+            val tl = Offset(pad, pad)
+            val ctr = Offset(this.size.width / 2, this.size.height / 2)
+            drawArc(
+                Color(0xFF22324D), 135f, 270f, false, topLeft = tl, size = Size(d, d),
+                style = Stroke(stroke, cap = StrokeCap.Round)
+            )
+            if (frac > 0f) {
+                rotate(135f, pivot = ctr) {
+                    val br = Brush.sweepGradient(0f to color, 0.75f to color2, 1f to color2, center = ctr)
+                    drawArc(
+                        brush = br, startAngle = 0f, sweepAngle = 270f * frac, useCenter = false,
+                        topLeft = tl, size = Size(d, d), alpha = 0.28f,
+                        style = Stroke(stroke * 1.6f, cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        brush = br, startAngle = 0f, sweepAngle = 270f * frac, useCenter = false,
+                        topLeft = tl, size = Size(d, d),
+                        style = Stroke(stroke, cap = StrokeCap.Round)
+                    )
+                }
+            }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(if (value == null) "—" else "%.${decimals}f".format(value), fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Text("$label ($unit)", fontSize = 11.sp, color = Dim, textAlign = TextAlign.Center)
+            Text(
+                if (value == null) "—" else "%.${decimals}f".format(value),
+                fontSize = (dia.value * 0.21f).sp, fontWeight = FontWeight.Bold
+            )
+            Text(
+                "($unit) $label", fontSize = (dia.value * 0.085f).coerceAtLeast(10f).sp,
+                color = Color(0xFFD8E1EC), textAlign = TextAlign.Center
+            )
+            if (icon.isNotEmpty()) Text(icon, fontSize = (dia.value * 0.14f).sp)
         }
     }
 }
@@ -249,13 +302,90 @@ fun Sparkline(values: List<Double>, color: Color, modifier: Modifier = Modifier)
         if (values.size < 2) return@Canvas
         val lo = values.min(); val hi = values.max()
         val span = if (hi - lo < 1e-6) 1.0 else hi - lo
-        val path = Path()
+        val line = Path()
         values.forEachIndexed { i, v ->
             val x = size.width * i / (values.size - 1)
-            val y = size.height - (((v - lo) / span).toFloat() * size.height)
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            val y = size.height - (((v - lo) / span).toFloat() * size.height * 0.9f) - size.height * 0.05f
+            if (i == 0) line.moveTo(x, y) else line.lineTo(x, y)
         }
-        drawPath(path, color, style = Stroke(2.dp.toPx()))
+        val fill = Path().apply {
+            addPath(line)
+            lineTo(size.width, size.height)
+            lineTo(0f, size.height)
+            close()
+        }
+        drawPath(fill, Brush.verticalGradient(listOf(color.copy(alpha = 0.30f), Color.Transparent)))
+        drawPath(line, color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+    }
+}
+
+@Composable
+fun RogueInsight(vm: AppVm) {
+    val live by vm.live.collectAsState()
+    val stored by vm.stored.collectAsState()
+    val pending by vm.pending.collectAsState()
+    val connected by vm.connected.collectAsState()
+    val mil by vm.mil.collectAsState()
+
+    val insight = remember(live, stored, pending, connected, mil) {
+        val coolant = live["05"]
+        val voltage = live["42"]
+        val ltft = live["07"]
+        val codes = (stored + pending).distinct()
+        when {
+            !connected -> Triple("بانتظار الاتصال", "صل جهاز OBD لبدء التحليل الحي.", Dim)
+            coolant != null && coolant >= 112.0 -> Triple("أوقف السيارة وافحص التبريد", "حرارة المحرك ${coolant.toInt()}°م مرتفعة جداً. لا تواصل القيادة حتى تبرد السيارة وتتحقق من مستوى سائل التبريد.", Bad)
+            voltage != null && voltage < 12.2 && (live["0C"] ?: 0.0) > 400.0 -> Triple("افحص نظام الشحن قريباً", "الجهد ${"%.1f".format(voltage)}V أثناء التشغيل أقل من الطبيعي؛ افحص البطارية والدينامو والأطراف.", Warn)
+            codes.isNotEmpty() -> Triple("يوجد ${codes.size} تنبيه يحتاج متابعة", "ابدأ بالكود ${codes.first()} ثم احفظ لقطة قبل مسح الأعطال. المسح وحده لا يعالج السبب.", Warn)
+            ltft != null && kotlin.math.abs(ltft) > 10.0 -> Triple("راقب خليط الوقود", "تصحيح الوقود الطويل ${"%.1f".format(ltft)}% بعيد عن الطبيعي؛ افحص تسريب الهواء وحساس MAF.", Warn)
+            mil == true -> Triple("لمبة المحرك مضيئة", "لمبة المحرك ظاهرة رغم عدم وجود كود مقروء حالياً. أعد فحص الأعطال وسجّل لقطة.", Warn)
+            else -> Triple("كل المؤشرات تبدو مستقرة", "لا يوجد تنبيه حرج الآن. استمر في مراقبة الاتجاهات وليس الرقم اللحظي فقط.", Good)
+        }
+    }
+
+    Panel(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(12.dp).clip(CircleShape).background(insight.third))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("ROGUE INSIGHT", color = insight.third, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text(insight.first, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            }
+            Text("تحليل حي", color = Dim, fontSize = 11.sp)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(insight.second, color = Color(0xFFD8E1EC), fontSize = 13.sp)
+    }
+}
+
+// ---------------------------------------------------------------- dashboard
+private val SENSOR_CARDS = listOf(
+    "11" to "🎚️", "04" to "📊", "06" to "⛽", "07" to "⛽", "0B" to "🧭",
+    "10" to "💨", "0E" to "⏱️", "0F" to "🌡️", "2F" to "⛽", "33" to "⛰️"
+)
+
+private fun iconFor(id: String): String = when (id) {
+    "0C" -> "⚙️"; "0D" -> "⏱️"; "05", "0F", "46", "5C", "3C" -> "🌡️"; "04", "43" -> "📊"
+    "11", "49" -> "🎚️"; "06", "07", "2F", "5E" -> "⛽"; "0B", "33" -> "🧭"; "10" -> "💨"
+    "42" -> "🔋"; "14" -> "🧪"; "0E" -> "⏱️"; else -> "📈"
+}
+
+@Composable
+fun SensorCard(p: PidDef?, icon: String, v: Double?, h: List<Double>) {
+    val bad = p != null && v != null &&
+        ((p.warnHigh != null && v > p.warnHigh) || (p.warnLow != null && v < p.warnLow))
+    Panel(Modifier.fillMaxWidth().height(124.dp)) {
+        Text(p?.name ?: "—", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(icon, fontSize = 26.sp)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                if (v == null || p == null) "—" else "%.${p.decimals}f".format(v),
+                fontSize = 24.sp, fontWeight = FontWeight.Bold, color = if (bad) Bad else Color.White
+            )
+            if (v != null && p != null) Text(" " + p.unit, fontSize = 13.sp, color = Dim)
+        }
+        Sparkline(h, if (bad) Bad else Accent)
     }
 }
 
@@ -263,37 +393,234 @@ fun Sparkline(values: List<Double>, color: Color, modifier: Modifier = Modifier)
 fun Dashboard(vm: AppVm) {
     val live by vm.live.collectAsState()
     val hist by vm.hist.collectAsState()
+    val conn by vm.connected.collectAsState()
+    val stored by vm.stored.collectAsState()
+    val pending by vm.pending.collectAsState()
+    val mil by vm.mil.collectAsState()
+    val vin by vm.vin.collectAsState()
+    val dev by vm.deviceName.collectAsState()
+    val h = HealthScorer.score((stored + pending).distinct(), live, mil == true)
+    val cool = live["05"]; val volt = live["42"]
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val cols = (maxWidth / 175.dp).toInt().coerceIn(2, 5)
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(cols),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Row(Modifier.fillMaxWidth().height(132.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // حالة السيارة
+                    Panel(Modifier.weight(1.2f).fillMaxHeight(), Arrangement.Center) {
+                        val col = if (!conn) Dim else if (h.total >= 80) Good else if (h.total >= 55) Warn else Bad
+                        val word = if (!conn) "—" else if (h.total >= 80) "جيدة" else if (h.total >= 55) "تحتاج انتباه" else "سيئة"
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("🚘", fontSize = 40.sp)
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text("حالة السيارة", color = Dim, fontSize = 13.sp)
+                                Text(word, color = col, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Box(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xFF22324D))) {
+                            Box(
+                                Modifier.fillMaxWidth(if (conn) h.total / 100f else 0f).fillMaxHeight()
+                                    .background(Brush.horizontalGradient(listOf(col, col.copy(alpha = 0.6f))))
+                            )
+                        }
+                    }
+                    // الاتصال
+                    Panel(Modifier.weight(1.5f).fillMaxHeight(), Arrangement.Center) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(54.dp).clip(CircleShape).background(if (conn) Good else Bad),
+                                contentAlignment = Alignment.Center
+                            ) { Text(if (conn) "✓" else "✕", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    if (conn) "${dev.ifBlank { "OBD" }} ✓ متصل" else "غير متصل — افتح «الاتصال»",
+                                    fontSize = 17.sp, fontWeight = FontWeight.Bold, color = if (conn) Color.White else Warn
+                                )
+                                Text("ROGUE 2019", fontSize = 13.sp, color = Dim)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider(color = Color(0x332F8CFF))
+                        Spacer(Modifier.height(6.dp))
+                        Text("🚗  ${vin ?: MY_VIN}", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    }
+                    // صورة السيارة
+                    Box(
+                        Modifier.weight(1.1f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
+                            .border(1.dp, Color(0x802F8CFF), RoundedCornerShape(18.dp))
+                    ) {
+                        val car = remember { CarImage.bitmap() }
+                        Image(
+                            bitmap = car, contentDescription = null,
+                            contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Panel(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        Gauge("الدورات", live["0C"], 0.0, 7000.0, "rpm", Color(0xFF00E5FF), 165.dp, 0, Color(0xFF2979FF), "⚙️")
+                        Gauge("السرعة", live["0D"], 0.0, 220.0, "km/h", Color(0xFF29B6F6), 165.dp, 0, Color(0xFF1565C0), "⏱️")
+                        Gauge(
+                            "الحرارة", cool, 40.0, 130.0, "°C", Color(0xFFFFCA28), 165.dp, 0,
+                            if (cool != null && cool > 108) Bad else Color(0xFFFF6D00), "🌡️"
+                        )
+                        Gauge(
+                            "البطارية", volt, 10.0, 16.0, "V", Color(0xFF69F0AE), 165.dp, 1,
+                            if (volt != null && (volt < 11.8 || volt > 15.2)) Bad else Color(0xFF00C853), "🔋"
+                        )
+                    }
+                }
+            }
+            item(span = { GridItemSpan(maxLineSpan) }) { RogueInsight(vm) }
+            gridItems(SENSOR_CARDS) { (id, icon) ->
+                SensorCard(PIDS.firstOrNull { it.id == id }, icon, live[id], hist[id] ?: emptyList())
+            }
+        }
+    }
+}
+
+@Composable
+fun EngineScreen(vm: AppVm) {
+    val live by vm.live.collectAsState()
+    val hist by vm.hist.collectAsState()
     val sup by vm.supported.collectAsState()
     val conn by vm.connected.collectAsState()
     if (!conn) { Empty("اتصل بالسيارة أولاً من تبويب «الاتصال»"); return }
-    val main = setOf("0C", "0D", "05", "42")
-    val cool = live["05"]; val volt = live["42"]
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(180.dp),
+        columns = GridCells.Adaptive(190.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        gridItems(PIDS.filter { it.id in sup }) { p ->
+            SensorCard(p, iconFor(p.id), live[p.id], hist[p.id] ?: emptyList())
+        }
+    }
+}
+
+// ----------------------------------------------------------- دليل السيارة
+private fun openSearch(ctx: Context, q: String) {
+    try {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))))
+    } catch (_: Throwable) {}
+}
+
+@Composable
+fun PartsScreen() {
+    val ctx = LocalContext.current
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
             Panel(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    Gauge("الدورات", live["0C"], 0.0, 7000.0, "rpm", Accent)
-                    Gauge("السرعة", live["0D"], 0.0, 220.0, "km/h", Good)
-                    Gauge("الحرارة", cool, 40.0, 130.0, "°C", if (cool != null && cool > 108) Bad else Warn)
-                    Gauge("البطارية", volt, 10.0, 16.0, "V",
-                        if (volt != null && (volt < 11.8 || volt > 15.2)) Bad else Good, decimals = 1)
+                Text("قطع الغيار والمواصفات", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(Rogue2019Guide.vehicleName, color = Accent, fontSize = 14.sp)
+                Text("VIN: ${Rogue2019Guide.vin}", color = Dim, fontSize = 12.sp)
+                Spacer(Modifier.height(6.dp))
+                Text("الأرقام مرجعية. طابقها مع الـVIN وملصق السيارة قبل الشراء، لأن التجهيزات تختلف حسب السوق والفئة.", color = Dim, fontSize = 12.sp)
+            }
+        }
+        item {
+            Panel(Modifier.fillMaxWidth()) {
+                Text("المواصفات الأساسية", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Rogue2019Guide.specs.forEach { s ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Text(s.label, color = Dim, modifier = Modifier.weight(0.42f), fontSize = 13.sp)
+                        Text(s.value, modifier = Modifier.weight(0.58f), fontSize = 13.sp)
+                    }
                 }
             }
         }
-        gridItems(PIDS.filter { it.id in sup && it.id !in main }) { p ->
-            val v = live[p.id]
-            val bad = v != null && ((p.warnHigh != null && v > p.warnHigh) || (p.warnLow != null && v < p.warnLow))
+        item {
             Panel(Modifier.fillMaxWidth()) {
-                Text(p.name, fontSize = 12.sp, color = Dim)
-                Text(
-                    if (v == null) "—" else "%.${p.decimals}f".format(v) + " " + p.unit,
-                    fontSize = 22.sp, fontWeight = FontWeight.Bold, color = if (bad) Bad else Color.White
-                )
-                Sparkline(hist[p.id] ?: emptyList(), if (bad) Bad else Accent)
+                Text("قطع وأرقام مرجعية", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text("اضغط على أي قطعة لتبحث عنها في الإنترنت (يحتاج اتصالاً ومتصفحاً على الشاشة).", color = Dim, fontSize = 12.sp)
+                Rogue2019Guide.parts.forEach { p ->
+                    Column(Modifier.fillMaxWidth().clickable { openSearch(ctx, "Nissan Rogue 2019 " + p.number) }.padding(top = 10.dp)) {
+                        Text(p.name, color = Accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(p.number, fontSize = 13.sp)
+                        Text(p.note, color = Dim, fontSize = 12.sp)
+                        Text("🔎 بحث في الإنترنت", color = Accent, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FusesScreen() {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Panel(Modifier.fillMaxWidth()) {
+                Text("الكهرباء والفيوزات", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("مرجع أولي. طابق غطاء الفيوزات الموجود في سيارتك قبل الاستبدال، فبعض الأرقام تختلف حسب التجهيز. مخطط الأسلاك الكامل يحتاج دليل الخدمة الرسمي (المرحلة 3).", color = Dim, fontSize = 12.sp)
+            }
+        }
+        item {
+            Panel(Modifier.fillMaxWidth()) {
+                Text("صناديق الفيوزات", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Rogue2019Guide.fuseBoxes.forEachIndexed { i, b ->
+                    Column(Modifier.padding(top = 9.dp)) {
+                        Text("${i + 1}. ${b.name}", color = Accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("الموقع: ${b.location}", fontSize = 13.sp)
+                        Text(b.purpose, color = Dim, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        Rogue2019Guide.fuses.groupBy { it.box }.forEach { (box, list) ->
+            item {
+                Panel(Modifier.fillMaxWidth()) {
+                    Text(box, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Accent)
+                    list.forEach { f ->
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(f.number, fontWeight = FontWeight.Bold, modifier = Modifier.width(70.dp))
+                            Text(f.rating, color = Warn, modifier = Modifier.width(60.dp), fontSize = 13.sp)
+                            Text(f.circuit, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SensorsScreen() {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Panel(Modifier.fillMaxWidth()) {
+                Text("الحساسات ومواقعها", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("مواقع مرجعية للفحص الأولي، وتختلف قليلاً حسب التجهيز.", color = Dim, fontSize = 12.sp)
+                Rogue2019Guide.sensors.forEach { s ->
+                    Column(Modifier.padding(top = 10.dp)) {
+                        Text(s.name, color = Accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(s.location, fontSize = 13.sp)
+                        Text("أكواد مرتبطة: ${s.relatedCodes}", color = Dim, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        item {
+            Panel(Modifier.fillMaxWidth()) {
+                Text("مسارات تشخيص جاهزة", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text("من الكود إلى الفحص الأول ثم الإجراء المقترح.", color = Dim, fontSize = 12.sp)
+                Rogue2019Guide.playbooks.forEach { p ->
+                    Column(Modifier.padding(top = 10.dp)) {
+                        Text("${p.code} — ${p.title}", color = Accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("ابدأ بـ: ${p.firstChecks}", fontSize = 13.sp)
+                        Text("فيوز/دائرة مرتبطة: ${p.relatedFuse}", color = Dim, fontSize = 12.sp)
+                        Text("الخطوة التالية: ${p.nextAction}", color = Dim, fontSize = 12.sp)
+                    }
+                }
             }
         }
     }
