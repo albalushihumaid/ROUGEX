@@ -36,6 +36,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     val hist = MutableStateFlow<Map<String, List<Double>>>(emptyMap())
     val supported = MutableStateFlow<Set<String>>(emptySet())
     val vin = MutableStateFlow<String?>(null)
+    val deviceName = MutableStateFlow("")
     val stored = MutableStateFlow<List<String>>(emptyList())
     val pending = MutableStateFlow<List<String>>(emptyList())
     val permanent = MutableStateFlow<List<String>>(emptyList())
@@ -86,6 +87,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         poll?.cancel(); poll = null
         link?.close(); link = null; elm = null
         connected.value = false
+        deviceName.value = ""
         status.value = "غير متصل"
     }
 
@@ -127,6 +129,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                 vin.value = mutex.withLock { e.vin() }
             } catch (_: Throwable) {}
             connected.value = true
+            deviceName.value = name
             status.value = "متصل ✔ $name"
             busy.value = false
             startPoll(e)
