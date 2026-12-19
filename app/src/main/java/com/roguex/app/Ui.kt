@@ -130,8 +130,8 @@ fun Empty(msg: String) {
 // ------------------------------------------------------------------ shell
 private val NAV = listOf(
     "🏠" to "الرئيسية", "⚙️" to "بيانات المحرك", "⚠️" to "الأعطال", "❤️" to "الصحة", "🩺" to "الأعراض",
-    "🛠️" to "الصيانة", "📦" to "قطع الغيار", "⚡" to "الكهرباء", "📍" to "الحساسات", "🕘" to "السجل",
-    "📡" to "الاتصال"
+    "🛠️" to "الصيانة", "📚" to "المكتبة", "🎛️" to "التطبيقات", "🕘" to "السجل", "📡" to "الاتصال",
+    "🔧" to "الإعدادات"
 )
 
 @Composable
@@ -144,9 +144,15 @@ fun RogueApp(vm: AppVm) {
     ) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Surface(Modifier.fillMaxSize(), color = Bg, contentColor = Color.White) {
-                var tab by remember { mutableIntStateOf(10) }
+                val ctx = LocalContext.current
+                var tab by remember { mutableIntStateOf(9) }
                 val connected by vm.connected.collectAsState()
+                val pendingDoc by vm.pendingOpen.collectAsState()
+                val st by vm.settings.collectAsState()
                 LaunchedEffect(connected) { if (connected) tab = 0 }
+                LaunchedEffect(pendingDoc) { if (pendingDoc != null) tab = 6 }
+                LaunchedEffect(Unit) { if (st.overlayOn && Overlay.canDraw(ctx)) Overlay.start(ctx) }
+                AiDialogHost(vm)
                 Column(
                     Modifier.fillMaxSize()
                         .background(Brush.verticalGradient(listOf(Color(0xFF040913), Color(0xFF0A1B3A))))
@@ -162,14 +168,15 @@ fun RogueApp(vm: AppVm) {
                                 3 -> HealthScreen(vm)
                                 4 -> SymptomsScreen()
                                 5 -> MaintScreen(vm)
-                                6 -> PartsScreen()
-                                7 -> FusesScreen()
-                                8 -> SensorsScreen()
-                                9 -> HistoryScreen(vm)
-                                else -> ConnectScreen(vm)
+                                6 -> LibraryScreen(vm)
+                                7 -> AppsScreen(vm)
+                                8 -> HistoryScreen(vm)
+                                9 -> ConnectScreen(vm)
+                                else -> SettingsScreen(vm)
                             }
                         }
                     }
+                    if (st.appsBar) AppsBar(vm) { tab = 7 }
                 }
             }
         }
@@ -694,33 +701,47 @@ fun Line(title: String, body: String) {
 }
 
 @Composable
-fun DtcCard(code: String) {
+fun DtcCard(code: String, vm: AppVm) {
     val info = remember(code) { Knowledge.dtc(code) }
-    var open by remember { mutableStateOf(false) }
-    Panel(Modifier.fillMaxWidth().clickable { open = !open }) {
+    var expanded by remember { mutableStateOf(false) }
+    val marks by vm.marks.collectAsState()
+    val linked = marks.filter { it.code.equals(code, ignoreCase = true) }
+    val sev = Advisor.severity(code)
+    Panel(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(code, color = Accent, fontWeight = FontWeight.Bold, fontSize = 20.sp)
             Spacer(Modifier.width(12.dp))
             Text(info.title, Modifier.weight(1f))
-            Text(if (open) "▲" else "▼", color = Dim)
+            Text(Advisor.levelName(sev), color = if (sev == 2) Bad else if (sev == 1) Warn else Good, fontSize = 12.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(if (expanded) "▲" else "▼", color = Dim)
         }
-        if (open) {
+        if (expanded) {
             Line("ما المشكلة؟", info.plain)
+            Line("هل أكمل القيادة؟", Advisor.driveAdvice(sev))
             Line("الأعراض", info.symptoms)
             Line("الأسباب المحتملة", info.causes.joinToString("\n") { "• $it" })
             Line("الأدوات المطلوبة", info.tools)
             Line("الصعوبة", info.difficulty)
             Line("القطعة المحتملة", info.part)
-            Text("🔩 رقم القطعة OEM والصور والمخطط: تُضاف من الكتالوج عند توفر الإنترنت (المرحلة 2)",
+            if (linked.isNotEmpty()) {
+                Text("📖 مخططاتك المرتبطة بهذا الكود", color = Accent, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                linked.forEach { m ->
+                    Text("• ${m.label} (ص ${m.page})", modifier = Modifier.clickable {
+                        vm.pendingOpen.value = DocTarget(m.docId, m.page)
+                    }.padding(vertical = 4.dp))
+                }
+            }
+            Text("🔩 أرقام القطع الأصلية: من تبويب المكتبة ثم قطع الغيار، مع البحث في الإنترنت",
                 color = Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
         }
     }
 }
 
-private fun LazyListScope.codeSection(title: String, codes: List<String>) {
+private fun LazyListScope.codeSection(title: String, codes: List<String>, vm: AppVm) {
     if (codes.isEmpty()) return
     item { Text(title, color = Dim, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
-    items(codes) { DtcCard(it) }
+    items(codes) { DtcCard(it, vm) }
 }
 
 @Composable
@@ -744,14 +765,15 @@ fun FaultsScreen(vm: AppVm) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { vm.scanDtcs() }) { Text("🔍 فحص الأعطال") }
                 OutlinedButton(onClick = { confirm = true }) { Text("🗑 مسح مع حفظ نسخة") }
+                Button(onClick = { vm.analyzeFaults() }) { Text("🤖 تحليل ذكي") }
             }
         }
         if (scanned && st.isEmpty() && pe.isEmpty() && pm.isEmpty()) item {
             Panel(Modifier.fillMaxWidth()) { Text("✅ لا توجد أعطال", color = Good, fontSize = 18.sp) }
         }
-        codeSection("مخزّنة (مؤكدة)", st)
-        codeSection("معلّقة (ظهرت مؤخراً ولم تتأكد)", pe)
-        codeSection("دائمة (لا تُمسح إلا بعد الإصلاح)", pm)
+        codeSection("مخزّنة (مؤكدة)", st, vm)
+        codeSection("معلّقة (ظهرت مؤخراً ولم تتأكد)", pe, vm)
+        codeSection("دائمة (لا تُمسح إلا بعد الإصلاح)", pm, vm)
     }
 }
 
@@ -788,6 +810,7 @@ fun HealthScreen(vm: AppVm) {
             Spacer(Modifier.height(8.dp))
             Button(onClick = { vm.saveSnapshot("تقرير صحة: ${h.total}/100") }) { Text("📸 احفظ تقرير الحالة في السجل") }
         }
+        HealthSystemsPanel(vm)
     }
 }
 
@@ -838,6 +861,7 @@ private fun maintStatus(m: MaintItem, odo: Int): Triple<Float, String, Color> {
 fun MaintScreen(vm: AppVm) {
     val list by vm.maint.collectAsState()
     val odo by vm.odo.collectAsState()
+    val settings by vm.settings.collectAsState()
     var editing by remember { mutableStateOf<MaintItem?>(null) }
     var odoDlg by remember { mutableStateOf(false) }
     editing?.let { m -> MaintDialog(m, onDismiss = { editing = null }, onSave = { vm.upsertMaint(it); editing = null }, onDelete = { vm.deleteMaint(m.id); editing = null }) }
@@ -868,11 +892,12 @@ fun MaintScreen(vm: AppVm) {
                     Spacer(Modifier.width(8.dp))
                     Button(onClick = { editing = MaintItem("c${System.currentTimeMillis()}", "", 0, 0, odo, System.currentTimeMillis(), "") }) { Text("+ بند") }
                 }
-                Text("القيم الافتراضية تقريبية، عدّلها حسب دليل المالك والاستخدام (الحر الشديد = فترات أقصر).", color = Dim, fontSize = 12.sp)
+                Text("الفترات الافتراضية من كتيّب المالك الرسمي. ${if (settings.severe) "وضع الظروف الشاقة (حر وزحمة وغبار) مفعّل: فترات الفرامل والتيل والفحوصات أقصر." else "وضع الظروف الشاقة مطفأ."} يمكن تغييره من الإعدادات.", color = Dim, fontSize = 12.sp)
             }
         }
         items(list) { m ->
-            val (used, text, color) = maintStatus(m, odo)
+            val e = ManualData.effective(m, settings.severe)
+            val (used, text, color) = maintStatus(e, odo)
             Panel(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(m.name, Modifier.weight(1f), fontWeight = FontWeight.Bold)
@@ -883,6 +908,7 @@ fun MaintScreen(vm: AppVm) {
                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
                 )
                 if (m.note.isNotBlank()) Text(m.note, color = Dim, fontSize = 12.sp)
+                if (e != m) Text("⚠ ظروف شاقة: كل ${e.everyKm} كم أو ${e.everyMonths} شهر", color = Warn, fontSize = 12.sp)
                 if (m.lastDate > 0) Text("آخر مرة: ${fmtDate(m.lastDate)} عند ${m.lastKm} كم", color = Dim, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { vm.markDone(m) }) { Text("✔ تم اليوم") }
