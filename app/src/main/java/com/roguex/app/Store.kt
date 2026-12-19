@@ -27,15 +27,30 @@ class Store(ctx: Context) {
         set(v) { sp.edit().putString("odo", v.toString()).apply() }
 
     // ---- maintenance
-    fun loadMaint(): List<MaintItem> {
-        val s = sp.getString("maint", null)
-        if (s == null) { val d = Defaults.maint(); saveMaint(d); return d }
+    private fun parseMaint(s: String): List<MaintItem> {
         val a = JSONArray(s)
         return (0 until a.length()).map {
             val o = a.getJSONObject(it)
             MaintItem(o.getString("id"), o.getString("name"), o.getInt("km"), o.getInt("mo"),
                 o.getInt("lastKm"), o.getLong("lastDate"), o.optString("note"))
         }
+    }
+
+    fun loadMaint(): List<MaintItem> {
+        val s = sp.getString("maint", null)
+        val base = if (s == null) ManualData.maint() else parseMaint(s)
+        if (sp.getInt("maint_ver", 0) < 2) {
+            // ترحيل: تحديث الفترات بأرقام كتيّب المالك مع الإبقاء على آخر تنفيذ سجّله المستخدم
+            val defs = ManualData.maint()
+            val merged = base.map { e ->
+                val d = defs.firstOrNull { it.id == e.id }
+                if (d != null) e.copy(name = d.name, everyKm = d.everyKm, everyMonths = d.everyMonths, note = d.note) else e
+            } + defs.filter { d -> base.none { it.id == d.id } }
+            saveMaint(merged)
+            sp.edit().putInt("maint_ver", 2).apply()
+            return merged
+        }
+        return base
     }
 
     fun saveMaint(list: List<MaintItem>) {
