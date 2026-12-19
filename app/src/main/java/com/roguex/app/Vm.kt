@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -51,6 +52,101 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     val devices = MutableStateFlow<List<BluetoothDevice>>(emptyList())
     val scanning = MutableStateFlow(false)
 
+    // الإعدادات والتنبيهات والمكتبة
+    val settingsStore = SettingsStore(ctx)
+    val settings = MutableStateFlow(settingsStore.load())
+    val alerts = AlertCenter(ctx)
+    val lib = LibraryStore(ctx)
+    val docs = MutableStateFlow(lib.docs())
+    val marks = MutableStateFlow(lib.marks())
+    val pins = MutableStateFlow(lib.pins())
+    val pendingOpen = MutableStateFlow<DocTarget?>(null)
+    val aiText = MutableStateFlow<String?>(null)
+    val aiBusy = MutableStateFlow(false)
+    val lastScan = MutableStateFlow(0L)
+    private var welcomed = false
+
+    init {
+        alerts.settings = settings.value
+        alerts.startup()
+    }
+
+    fun updateSettings(f: (AppSettings) -> AppSettings) {
+        val n = f(settings.value)
+        settings.value = n
+        alerts.settings = n
+        settingsStore.save(n)
+    }
+
+    fun importDoc(uri: Uri, title: String, category: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            lib.importFile(uri, title, category)
+            docs.value = lib.docs()
+        }
+    }
+
+    fun deleteDoc(id: String) {
+        lib.delete(id)
+        docs.value = lib.docs(); marks.value = lib.marks(); pins.value = lib.pins()
+    }
+
+    fun addMark(m: LibMark) { val l = marks.value + m; lib.saveMarks(l); marks.value = l }
+    fun deleteMark(m: LibMark) { val l = marks.value.filter { it != m }; lib.saveMarks(l); marks.value = l }
+    fun addPin(p: LibPin) { val l = pins.value + p; lib.savePins(l); pins.value = l }
+    fun deletePin(p: LibPin) { val l = pins.value.filter { it != p }; lib.savePins(l); pins.value = l }
+
+    /** يفتح صفحة من كتيّب المالك إذا كان مضافاً إلى المكتبة */
+    fun openManualPage(page: Int): Boolean {
+        val d = docs.value.firstOrNull { it.isPdf && it.pages == ManualData.MANUAL_PAGES } ?: return false
+        pendingOpen.value = DocTarget(d.id, page)
+        return true
+    }
+
+    fun analyzeFaults() {
+        viewModelScope.launch(Dispatchers.Default) {
+            aiBusy.value = true
+            val codes = (stored.value + pending.value).distinct()
+            val l = live.value
+            val h = HealthScorer.score(codes, l, mil.value == true)
+            val offline = Advisor.offline(codes, l, h.notes)
+            val s = settings.value
+            if (s.apiKey.isBlank()) {
+                aiText.value = offline + "\n\nللحصول على تحليل أعمق بالذكاء الاصطناعي أضف مفتاح API في الإعدادات."
+                aiBusy.value = false
+                return@launch
+            }
+            val sb = StringBuilder()
+            sb.append("الأعطال الحالية:\n")
+            if (codes.isEmpty()) sb.append("لا يوجد\n") else codes.forEach { sb.append("- $it: ${Knowledge.dtc(it).title}\n") }
+            sb.append("\nالقراءات الحية:\n")
+            PIDS.forEach { p -> l[p.id]?.let { sb.append("- ${p.name}: " + "%.1f".format(it) + " ${p.unit}\n") } }
+            sb.append("\nلمبة المحرك: ${if (mil.value == true) "مضيئة" else "مطفأة"}\nالعداد: ${odo.value} كم\n")
+            sb.append("\nحلّل الوضع واشرحه لسائق غير متخصص.")
+            aiText.value = try {
+                AiClient.analyze(s.apiKey, s.aiModel, sb.toString())
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                offline + "\n\n(تعذر التحليل عبر الإنترنت: ${t.message})"
+            }
+            aiBusy.value = false
+        }
+    }
+
+    private fun announceWelcome() {
+        if (welcomed) return
+        welcomed = true
+        val codes = (stored.value + pending.value).distinct()
+        val h = HealthScorer.score(codes, live.value, mil.value == true)
+        var word = if (h.total >= 80) "جيدة" else if (h.total >= 55) "تحتاج انتباه" else "سيئة"
+        if (codes.isNotEmpty()) word += "، ويوجد ${codes.size} عطل مسجل"
+        val now = System.currentTimeMillis()
+        val sev = settings.value.severe
+        val due = maint.value.map { ManualData.effective(it, sev) }
+            .filter { ManualData.isDue(it, odo.value, now) }.map { it.name }
+        alerts.welcome(word, due)
+    }
+
     // ---------------------------------------------------------------- devices
     fun refreshBonded() {
         val ad = BluetoothAdapter.getDefaultAdapter() ?: return
@@ -86,6 +182,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     fun disconnect() {
         poll?.cancel(); poll = null
         link?.close(); link = null; elm = null
+        welcomed = false
+        LiveBus.live.value = emptyMap()
         connected.value = false
         deviceName.value = ""
         status.value = "غير متصل"
@@ -160,11 +258,12 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                     }
                     if (failed) {
                         errs++
-                        if (errs > 6) { status.value = "انقطع الاتصال بالجهاز"; disconnect(); return@launch }
+                        if (errs > 6) { status.value = "انقطع الاتصال بالجهاز"; alerts.connectionLost(); disconnect(); return@launch }
                         continue
                     } else errs = 0
                     val v = b?.let { p.calc(it) } ?: continue
                     live.value = live.value + (p.id to v)
+                    LiveBus.live.value = live.value
                     val old = hist.value[p.id] ?: emptyList()
                     hist.value = hist.value + (p.id to (old + v).takeLast(60))
                     if (p.id == "0D") {
@@ -187,6 +286,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                         saveSnapshot("صندوق أسود: جهد منخفض ${"%.1f".format(volt)}V"); lastBox = now
                     }
                 }
+                alerts.check(live.value)
                 cycle++
                 delay(40)
             }
@@ -207,6 +307,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                 }
                 scanned.value = true
                 logNew()
+                lastScan.value = System.currentTimeMillis()
+                announceWelcome()
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -222,6 +324,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         val l = live.value
         for (c in now.filter { it !in active }) {
             store.addEvent(FaultEvent(System.currentTimeMillis(), c, odo.value, l["05"], l["0C"], l["0D"]))
+            if (welcomed) alerts.newFault(c, Knowledge.dtc(c).title)
         }
         store.setActive(now)
         events.value = store.loadEvents()
@@ -267,6 +370,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         store.odoExact = odoExact
         disconnect()
+        alerts.shutdown()
+        Overlay.stop(ctx)
         super.onCleared()
     }
 }
