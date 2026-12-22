@@ -64,6 +64,9 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     val aiText = MutableStateFlow<String?>(null)
     val aiBusy = MutableStateFlow(false)
     val lastScan = MutableStateFlow(0L)
+    val soundLog = MutableStateFlow("")
+    val cloud = MutableStateFlow<CloudInfo?>(null)
+    val cloudBusy = MutableStateFlow(false)
     private var welcomed = false
 
     init {
@@ -100,6 +103,61 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         val d = docs.value.firstOrNull { it.isPdf && it.pages == ManualData.MANUAL_PAGES } ?: return false
         pendingOpen.value = DocTarget(d.id, page)
         return true
+    }
+
+    fun soundTest(kind: Int) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val r = when (kind) {
+                0 -> if (alerts.tone(alerts.infoSeq)) "نغمة AudioTrack: أُرسلت" else "نغمة AudioTrack: فشلت"
+                1 -> { alerts.beepFallback(1); "نغمة ToneGenerator: أُرسلت" }
+                2 -> alerts.testSystemSound()
+                3 -> if (alerts.speak("مرحباً، هذا اختبار الصوت العربي")) "النطق العربي: أُرسل" else "النطق العربي: غير متاح"
+                else -> alerts.testSpeakEnglish()
+            }
+            soundLog.value = alerts.diagnose() + "\nآخر اختبار: " + r + "\n(هل سمعت الصوت؟ هذا يحدد أي طريقة تعمل على شاشتك)"
+        }
+    }
+
+    fun loadCloud() {
+        viewModelScope.launch(Dispatchers.Default) {
+            cloudBusy.value = true
+            try {
+                cloud.value = Cloud.load(vin.value ?: "5N1AT2MV4KC809849")
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                cloud.value = CloudInfo(emptyList(), emptyList(), 0, emptyList(), "تعذر الاتصال بالإنترنت: ${t.message}")
+            }
+            cloudBusy.value = false
+        }
+    }
+
+    /** بحث سحابي عن عطل عبر Claude مع البحث في الإنترنت */
+    fun cloudSearch(code: String) {
+        val c = code.trim().uppercase()
+        if (c.isBlank()) { aiText.value = "اكتب كود العطل أولاً، مثل P0420."; return }
+        val s = settings.value
+        if (s.apiKey.isBlank()) {
+            aiText.value = "البحث السحابي يحتاج مفتاح API (من الإعدادات). وفي الأثناء استخدم زر «🌐 بحث في المتصفح» في بطاقة العطل."
+            return
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            aiBusy.value = true
+            val info = Knowledge.dtc(c)
+            val prompt = "ابحث في الإنترنت عن الكود $c في سيارة Nissan Rogue موديل 2019 (محرك 2.5 لتر وناقل CVT). " +
+                "لخّص بالعربية البسيطة: المشاكل الشائعة عند ملاك هذه السيارة، الأسباب الأكثر احتمالاً، الإصلاحات المجرّبة، " +
+                "وهل توجد نشرات فنية أو استدعاءات مرتبطة. ميّز بين المؤكد من مصدر موثوق وبين ما يتداوله الملاك. " +
+                "اذكر المصادر بالاسم. ما نعرفه محلياً عن الكود: ${info.title}. القراءات الحالية: " +
+                PIDS.filter { live.value[it.id] != null }.joinToString("، ") { it.name + " " + "%.1f".format(live.value[it.id]) }
+            aiText.value = try {
+                AiClient.analyze(s.apiKey, s.aiModel, prompt, web = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                "تعذر البحث السحابي: ${t.message}"
+            }
+            aiBusy.value = false
+        }
     }
 
     fun analyzeFaults() {
