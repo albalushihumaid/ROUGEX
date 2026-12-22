@@ -18,6 +18,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
@@ -311,12 +312,12 @@ object AiClient {
             "خطوات الفحص مرتبة من الأسهل، وما الذي لا يمكن الجزم به من القراءات. " +
             "لا تختلق أرقام قطع ولا قيماً مرجعية، وإذا لم تكن متأكداً فاذكر ذلك. حد أقصى 250 كلمة."
 
-    suspend fun analyze(key: String, model: String, prompt: String): String = withContext(Dispatchers.IO) {
+    suspend fun analyze(key: String, model: String, prompt: String, web: Boolean = false): String = withContext(Dispatchers.IO) {
         val c = URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection
         try {
             c.requestMethod = "POST"
             c.connectTimeout = 15000
-            c.readTimeout = 60000
+            c.readTimeout = 120000
             c.setRequestProperty("content-type", "application/json")
             c.setRequestProperty("x-api-key", key)
             c.setRequestProperty("anthropic-version", "2023-06-01")
@@ -326,6 +327,10 @@ object AiClient {
                 .put("max_tokens", 900)
                 .put("system", SYSTEM)
                 .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
+            if (web) {
+                body.put("max_tokens", 1800)
+                body.put("tools", JSONArray().put(JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 3)))
+            }
             c.outputStream.use { it.write(body.toString().toByteArray()) }
             val code = c.responseCode
             val stream = if (code in 200..299) c.inputStream else c.errorStream
@@ -347,36 +352,54 @@ object AiClient {
 // =====================================================================
 //  الصوت والتنبيهات
 // =====================================================================
+data class Banner(val text: String, val level: Int, val id: Long)
+
 class AlertCenter(private val ctx: Context) {
     @Volatile var settings: AppSettings = AppSettings()
     @Volatile var arabicOk = false
-    @Volatile private var ttsReady = false
+    @Volatile var ttsReady = false
+    @Volatile var lastError = ""
+    /** شريط تنبيه مرئي يظهر حتى لو الصوت لا يعمل */
+    val banner = MutableStateFlow<Banner?>(null)
     private var tts: TextToSpeech? = null
+    private var arLocale: Locale = Locale("ar")
     private val last = ConcurrentHashMap<String, Long>()
     private val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    // استخدام مسار الوسائط (STREAM_MUSIC) لأنه الأكثر ضماناً في شاشات السيارات
+    private val mediaAttrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
     private val speechAttrs = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+        .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
-    private val toneAttrs = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
 
     init {
         tts = TextToSpeech(ctx.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.let { t ->
-                    val r = t.setLanguage(Locale("ar"))
-                    arabicOk = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
+                    val cands = listOf(Locale("ar"), Locale("ar", "SA"), Locale("ar", "EG"), Locale("ar", "AE"))
+                    for (l in cands) {
+                        val r = t.isLanguageAvailable(l)
+                        if (r == TextToSpeech.LANG_AVAILABLE || r == TextToSpeech.LANG_COUNTRY_AVAILABLE || r == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE) {
+                            if (t.setLanguage(l) >= TextToSpeech.LANG_AVAILABLE) { arLocale = l; arabicOk = true; break }
+                        }
+                    }
                     t.setAudioAttributes(speechAttrs)
                     ttsReady = true
                 }
-            }
+            } else lastError = "محرك النطق لم يبدأ (الحالة $status)"
         }
     }
 
     // ---- نغمات
-    private fun tone(seq: List<Pair<Int, Int>>, gain: Double = 0.45) {
-        val rate = 22050
+    val startupSeq = listOf(523 to 140, 659 to 140, 784 to 140, 1047 to 320)
+    val infoSeq = listOf(880 to 160)
+    val warnSeq = listOf(740 to 170, 0 to 40, 988 to 240)
+    val dangerSeq = listOf(1000 to 130, 0 to 60, 1000 to 130, 0 to 60, 1000 to 130, 0 to 60, 1000 to 320)
+    private fun seqFor(level: Int) = when (level) { 2 -> dangerSeq; 1 -> warnSeq; else -> infoSeq }
+
+    fun tone(seq: List<Pair<Int, Int>>, gain: Double = 0.8): Boolean {
+        val rate = 44100
         var total = 0
         for ((_, ms) in seq) total += rate * ms / 1000
         val buf = ShortArray(total)
@@ -389,40 +412,60 @@ class AlertCenter(private val ctx: Context) {
                 buf[pos++] = (v * Short.MAX_VALUE).toInt().toShort()
             }
         }
+        var track: AudioTrack? = null
         try {
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(toneAttrs)
+            val minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            track = AudioTrack.Builder()
+                .setAudioAttributes(mediaAttrs)
                 .setAudioFormat(
                     AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
                 )
-                .setBufferSizeInBytes(buf.size * 2)
-                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(maxOf(minBuf, 16384))
+                .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
-            track.write(buf, 0, buf.size)
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                lastError = "AudioTrack لم يُهيّأ"
+                return false
+            }
             track.play()
-            Thread.sleep(total * 1000L / rate + 120)
-            track.release()
-        } catch (_: Throwable) {}
+            track.write(buf, 0, buf.size)
+            Thread.sleep(total * 1000L / rate + 200)
+            return true
+        } catch (t: Throwable) {
+            lastError = "AudioTrack: " + (t.message ?: t.toString())
+            return false
+        } finally {
+            try { track?.stop() } catch (_: Throwable) {}
+            try { track?.release() } catch (_: Throwable) {}
+        }
     }
 
-    private val startupSeq = listOf(523 to 140, 659 to 140, 784 to 140, 1047 to 320)
-    private val infoSeq = listOf(880 to 130)
-    private val warnSeq = listOf(740 to 170, 0 to 40, 988 to 240)
-    private val dangerSeq = listOf(1000 to 130, 0 to 60, 1000 to 130, 0 to 60, 1000 to 130, 0 to 60, 1000 to 320)
+    fun beepFallback(level: Int) {
+        try {
+            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 100)
+            val n = if (level == 2) 3 else if (level == 1) 2 else 1
+            for (i in 0 until n) { tg.startTone(ToneGenerator.TONE_PROP_BEEP, 220); Thread.sleep(340) }
+            tg.release()
+        } catch (t: Throwable) {
+            lastError = "ToneGenerator: " + (t.message ?: t.toString())
+        }
+    }
 
-    private fun seqFor(level: Int) = when (level) { 2 -> dangerSeq; 1 -> warnSeq; else -> infoSeq }
+    private fun playLevel(level: Int) {
+        if (!tone(seqFor(level))) beepFallback(level)
+    }
 
     fun startup() {
         if (!settings.soundOn || !settings.startupChime) return
-        thread { tone(startupSeq) }
+        thread { if (!tone(startupSeq)) beepFallback(0) }
     }
 
     // ---- كلام
-    fun speak(text: String) {
-        val t = tts ?: return
-        if (!ttsReady || !arabicOk) return
-        try {
+    fun speak(text: String): Boolean {
+        val t = tts ?: return false
+        if (!ttsReady || !arabicOk) return false
+        return try {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(speechAttrs).build()
             am.requestAudioFocus(req)
@@ -432,33 +475,41 @@ class AlertCenter(private val ctx: Context) {
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) { am.abandonAudioFocusRequest(req) }
             })
-            t.speak(text, TextToSpeech.QUEUE_ADD, null, "rx" + System.nanoTime())
-        } catch (_: Throwable) {}
+            val p = android.os.Bundle()
+            p.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            t.speak(text, TextToSpeech.QUEUE_ADD, p, "rx" + System.nanoTime()) == TextToSpeech.SUCCESS
+        } catch (t2: Throwable) {
+            lastError = "النطق: " + (t2.message ?: t2.toString())
+            false
+        }
     }
 
-    /** تنبيه: نغمة ثم جملة. يمنع التكرار خلال cooldown. level: 0 معلومة، 1 تحذير، 2 خطر */
+    /** تنبيه: شريط مرئي + نغمة + جملة. level: 0 معلومة، 1 تحذير، 2 خطر */
     fun say(key: String, text: String, level: Int, cooldownMs: Long = 60_000, force: Boolean = false) {
         val s = settings
-        if (!s.soundOn) return
         val now = System.currentTimeMillis()
         if (!force) {
             val prev = last[key]
             if (prev != null && now - prev < cooldownMs) return
         }
         last[key] = now
+        banner.value = Banner(text, level, System.nanoTime())
+        if (!s.soundOn) return
         thread {
-            tone(seqFor(level))
+            playLevel(level)
             if (s.voiceOn) speak(text)
         }
     }
 
     fun welcome(statusWord: String, dueNames: List<String>) {
         val s = settings
+        val msg = "مرحباً، تم الاتصال بالسيارة. حالة السيارة $statusWord"
+        banner.value = Banner(msg, 0, System.nanoTime())
         if (!s.soundOn || !s.welcomeOnConnect) return
         thread {
-            tone(startupSeq)
+            if (!tone(startupSeq)) beepFallback(0)
             if (s.voiceOn) {
-                speak("مرحباً، تم الاتصال بالسيارة. حالة السيارة $statusWord")
+                speak(msg)
                 if (s.maintAlert && dueNames.isNotEmpty())
                     speak("تنبيه صيانة: " + dueNames.take(3).joinToString("، "))
             }
@@ -475,7 +526,6 @@ class AlertCenter(private val ctx: Context) {
     /** يُستدعى مع كل دورة قراءة */
     fun check(live: Map<String, Double>) {
         val s = settings
-        if (!s.soundOn) return
         val cool = live["05"]; val volt = live["42"]; val rpm = live["0C"]
         val spd = live["0D"]; val fuel = live["2F"]; val oil = live["5C"]
         if (cool != null) {
@@ -492,6 +542,48 @@ class AlertCenter(private val ctx: Context) {
             say("spd", "تنبيه، تجاوزت السرعة المحددة", 1, 60_000)
         if (s.fuelAlert && fuel != null && fuel < 12)
             say("fuel", "تنبيه، مستوى الوقود منخفض", 1, 600_000)
+    }
+
+    // ---- تشخيص الصوت
+    fun diagnose(): String {
+        val sb = StringBuilder()
+        try {
+            val mx = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            sb.append("مستوى صوت الوسائط: $cur من $mx\n")
+            if (cur == 0) sb.append("⚠ صوت الوسائط صفر! ارفعه بأزرار الشريط السفلي.\n")
+        } catch (_: Throwable) {}
+        sb.append("محرك النطق: ").append(if (ttsReady) "جاهز" else "غير جاهز").append("\n")
+        sb.append("اللغة العربية: ").append(if (arabicOk) "متوفرة" else "غير متوفرة").append("\n")
+        try {
+            val engines = tts?.engines?.joinToString("، ") { it.label } ?: ""
+            sb.append("محركات النطق المثبتة: ").append(if (engines.isBlank()) "لا يوجد" else engines).append("\n")
+        } catch (_: Throwable) {}
+        sb.append("الصوت مفعّل: ${settings.soundOn} • النطق: ${settings.voiceOn}\n")
+        if (lastError.isNotBlank()) sb.append("آخر خطأ: $lastError\n")
+        return sb.toString()
+    }
+
+    fun testSystemSound(): String {
+        return try {
+            val uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+            val r = android.media.RingtoneManager.getRingtone(ctx, uri)
+            if (r == null) "لا يوجد صوت إشعار في النظام" else { r.play(); "تم تشغيل صوت إشعار النظام" }
+        } catch (t: Throwable) { "فشل: " + (t.message ?: "") }
+    }
+
+    fun testSpeakEnglish(): String {
+        val t = tts ?: return "محرك النطق غير موجود"
+        if (!ttsReady) return "محرك النطق غير جاهز"
+        thread {
+            try {
+                t.setLanguage(Locale.US)
+                t.speak("This is a sound test", TextToSpeech.QUEUE_FLUSH, null, "rxen")
+                Thread.sleep(3500)
+                if (arabicOk) t.setLanguage(arLocale)
+            } catch (_: Throwable) {}
+        }
+        return "تم إرسال جملة إنجليزية للنطق"
     }
 
     fun shutdown() {
@@ -579,7 +671,7 @@ class FloatingGaugesService : Service() {
         fun tv(): TextView {
             val t = TextView(this)
             t.setTextColor(AColor.WHITE)
-            t.textSize = 16f
+            t.textSize = 20f
             t.typeface = Typeface.DEFAULT_BOLD
             t.setPadding(dp(8), 0, dp(8), 0)
             return t
@@ -890,5 +982,86 @@ object HealthSystems {
             sys("الانبعاثات", em, emC, emR, emM), sys("الشحن والبطارية", el, elC, elR, elM),
             sys("ناقل CVT", tr, trC, trR, trM), sys("الفرامل وABS", br, brC, emptyList(), brM)
         )
+    }
+}
+
+
+// =====================================================================
+//  بيانات الإنترنت الرسمية (NHTSA) — مجانية بدون مفتاح
+// =====================================================================
+data class Recall(val id: String, val component: String, val summary: String, val remedy: String, val date: String)
+data class CloudInfo(
+    val vinFields: List<Pair<String, String>>,
+    val recalls: List<Recall>,
+    val complaintCount: Int,
+    val topComponents: List<Pair<String, Int>>,
+    val error: String
+)
+
+object Cloud {
+    private suspend fun get(url: String): String = withContext(Dispatchers.IO) {
+        val c = URL(url).openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 15000
+            c.readTimeout = 30000
+            c.setRequestProperty("Accept", "application/json")
+            val code = c.responseCode
+            val body = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code !in 200..299) throw IllegalStateException("HTTP $code")
+            body
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    suspend fun load(vin: String): CloudInfo {
+        val errors = mutableListOf<String>()
+        val fields = mutableListOf<Pair<String, String>>()
+        try {
+            val j = JSONObject(get("https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/$vin?format=json"))
+            val r = j.getJSONArray("Results").getJSONObject(0)
+            val map = listOf(
+                "Make" to "الشركة", "Model" to "الطراز", "ModelYear" to "السنة", "Trim" to "الفئة",
+                "BodyClass" to "نوع الهيكل", "DriveType" to "الدفع", "EngineModel" to "موديل المحرك",
+                "DisplacementL" to "سعة المحرك (لتر)", "EngineCylinders" to "الأسطوانات",
+                "FuelTypePrimary" to "الوقود", "TransmissionStyle" to "الناقل",
+                "PlantCity" to "مدينة المصنع", "PlantCountry" to "بلد المصنع", "ErrorText" to "ملاحظة فك الرقم"
+            )
+            for ((k, label) in map) {
+                val v = r.optString(k).trim()
+                if (v.isNotEmpty() && v != "null") fields += label to v
+            }
+        } catch (t: Throwable) { errors += "فك الـVIN: " + (t.message ?: "") }
+
+        val recalls = mutableListOf<Recall>()
+        try {
+            val j = JSONObject(get("https://api.nhtsa.gov/recalls/recallsByVehicle?make=nissan&model=rogue&modelYear=2019"))
+            val a = j.optJSONArray("results") ?: JSONArray()
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                recalls += Recall(
+                    o.optString("NHTSACampaignNumber"), o.optString("Component"), o.optString("Summary"),
+                    o.optString("Remedy"), o.optString("ReportReceivedDate")
+                )
+            }
+        } catch (t: Throwable) { errors += "الاستدعاءات: " + (t.message ?: "") }
+
+        var count = 0
+        val comps = HashMap<String, Int>()
+        try {
+            val j = JSONObject(get("https://api.nhtsa.gov/complaints/complaintsByVehicle?make=nissan&model=rogue&modelYear=2019"))
+            val a = j.optJSONArray("results") ?: JSONArray()
+            count = a.length()
+            for (i in 0 until a.length()) {
+                val cs = a.getJSONObject(i).optString("components")
+                for (c in cs.split(',')) {
+                    val k = c.trim()
+                    if (k.isNotEmpty()) comps[k] = (comps[k] ?: 0) + 1
+                }
+            }
+        } catch (t: Throwable) { errors += "الشكاوى: " + (t.message ?: "") }
+
+        val top = comps.entries.sortedByDescending { it.value }.take(8).map { it.key to it.value }
+        return CloudInfo(fields, recalls, count, top, errors.joinToString("\n"))
     }
 }
