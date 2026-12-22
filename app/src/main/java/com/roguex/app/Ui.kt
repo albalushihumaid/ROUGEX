@@ -158,6 +158,7 @@ fun RogueApp(vm: AppVm) {
                         .background(Brush.verticalGradient(listOf(Color(0xFF040913), Color(0xFF0A1B3A))))
                 ) {
                     TopBar(vm)
+                    AlertBanner(vm.alerts)
                     Row(Modifier.weight(1f).fillMaxWidth()) {
                         NavRail(tab) { tab = it }
                         Box(Modifier.weight(1f).fillMaxHeight().padding(10.dp)) {
@@ -186,7 +187,7 @@ fun RogueApp(vm: AppVm) {
 @Composable
 fun NavRail(sel: Int, onSel: (Int) -> Unit) {
     Column(
-        Modifier.width(104.dp).fillMaxHeight().padding(horizontal = 8.dp, vertical = 8.dp)
+        Modifier.width(128.dp).fillMaxHeight().padding(horizontal = 8.dp, vertical = 8.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -198,11 +199,11 @@ fun NavRail(sel: Int, onSel: (Int) -> Unit) {
             Column(
                 Modifier.fillMaxWidth().clip(shape).background(fill)
                     .border(1.dp, if (on) Color(0xFF8CD3FF) else Color(0xFF1B3A6B), shape)
-                    .clickable { onSel(i) }.padding(vertical = 10.dp),
+                    .clickable { onSel(i) }.padding(vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(ic, fontSize = 26.sp)
-                Text(lb, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                Text(ic, fontSize = 36.sp)
+                Text(lb, fontSize = 15.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             }
         }
     }
@@ -707,6 +708,7 @@ fun DtcCard(code: String, vm: AppVm) {
     val marks by vm.marks.collectAsState()
     val linked = marks.filter { it.code.equals(code, ignoreCase = true) }
     val sev = Advisor.severity(code)
+    val ctx = LocalContext.current
     Panel(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(code, color = Accent, fontWeight = FontWeight.Bold, fontSize = 20.sp)
@@ -731,6 +733,10 @@ fun DtcCard(code: String, vm: AppVm) {
                         vm.pendingOpen.value = DocTarget(m.docId, m.page)
                     }.padding(vertical = 4.dp))
                 }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+                OutlinedButton(onClick = { openSearch(ctx, "$code Nissan Rogue 2019") }) { Text("🌐 بحث في المتصفح") }
+                Button(onClick = { vm.cloudSearch(code) }) { Text("☁️ بحث سحابي ذكي") }
             }
             Text("🔩 أرقام القطع الأصلية: من تبويب المكتبة ثم قطع الغيار، مع البحث في الإنترنت",
                 color = Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
