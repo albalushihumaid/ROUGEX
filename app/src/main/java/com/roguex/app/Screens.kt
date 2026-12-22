@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
+import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -79,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -126,7 +129,7 @@ fun LibraryScreen(vm: AppVm) {
     val pending by vm.pendingOpen.collectAsState()
     LaunchedEffect(pending) { if (pending != null) sub = 0 }
     Column(Modifier.fillMaxSize()) {
-        Chips(listOf("📚 الدليل والمخططات", "📋 المواصفات والسوائل", "💡 رموز التنبيه", "📦 قطع الغيار", "⚡ الفيوزات", "📍 الحساسات"), sub) { sub = it }
+        Chips(listOf("📚 الدليل والمخططات", "📋 المواصفات والسوائل", "💡 رموز التنبيه", "📦 قطع الغيار", "⚡ الفيوزات", "📍 الحساسات", "☁️ الإنترنت"), sub) { sub = it }
         Spacer(Modifier.height(8.dp))
         Box(Modifier.weight(1f)) {
             when (sub) {
@@ -135,7 +138,8 @@ fun LibraryScreen(vm: AppVm) {
                 2 -> WarningsTab(vm)
                 3 -> PartsScreen()
                 4 -> FusesScreen()
-                else -> SensorsScreen()
+                5 -> SensorsScreen()
+                else -> CloudTab(vm)
             }
         }
     }
@@ -569,9 +573,9 @@ fun volume(ctx: Context, dir: Int) {
 @Composable
 private fun BarBtn(text: String, onClick: () -> Unit) {
     Box(
-        Modifier.size(46.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF10213F)).clickable { onClick() },
+        Modifier.size(60.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF10213F)).clickable { onClick() },
         contentAlignment = Alignment.Center
-    ) { Text(text, fontSize = 20.sp) }
+    ) { Text(text, fontSize = 28.sp) }
 }
 
 @Composable
@@ -611,8 +615,8 @@ fun AppsBar(vm: AppVm, onMore: () -> Unit) {
                     Modifier.clip(RoundedCornerShape(10.dp)).clickable { launchApp(ctx, a.pkg) }.padding(horizontal = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    if (a.icon != null) Image(a.icon, null, Modifier.size(34.dp)) else Text("📱", fontSize = 26.sp)
-                    Text(a.label, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(64.dp), textAlign = TextAlign.Center)
+                    if (a.icon != null) Image(a.icon, null, Modifier.size(52.dp)) else Text("📱", fontSize = 36.sp)
+                    Text(a.label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(84.dp), textAlign = TextAlign.Center)
                 }
             }
         }
@@ -726,6 +730,7 @@ fun SettingsScreen(vm: AppVm) {
                 )
             }
         }
+        item { SoundDiagPanel(vm) }
         item {
             Panel(Modifier.fillMaxWidth()) {
                 Text("الصيانة", fontSize = 18.sp, fontWeight = FontWeight.Bold)
@@ -758,6 +763,155 @@ fun SettingsScreen(vm: AppVm) {
                 OutlinedTextField(model, { model = it }, label = { Text("اسم النموذج") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(6.dp))
                 Button(onClick = { vm.updateSettings { it.copy(apiKey = key.trim(), aiModel = model.trim().ifBlank { "claude-sonnet-5-5" }) } }) { Text("حفظ") }
+            }
+        }
+    }
+}
+
+
+// ------------------------------------------------------------------ شريط التنبيه المرئي
+@Composable
+fun AlertBanner(alerts: AlertCenter) {
+    val b by alerts.banner.collectAsState()
+    LaunchedEffect(b?.id) {
+        val id = b?.id
+        if (id != null) {
+            delay(9000)
+            if (alerts.banner.value?.id == id) alerts.banner.value = null
+        }
+    }
+    val cur = b
+    if (cur != null) {
+        val c = if (cur.level == 2) Bad else if (cur.level == 1) Warn else Accent
+        Row(
+            Modifier.fillMaxWidth().background(c).clickable { alerts.banner.value = null }
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(if (cur.level == 2) "🚨" else if (cur.level == 1) "⚠️" else "ℹ️", fontSize = 26.sp)
+            Spacer(Modifier.width(10.dp))
+            Text(cur.text, color = Color(0xFF08101D), fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+// ------------------------------------------------------------------ تشخيص الصوت
+fun openTtsSettings(ctx: Context) {
+    val tries = listOf(
+        Intent("com.android.settings.TTS_SETTINGS"),
+        Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA),
+        Intent(Settings.ACTION_SETTINGS)
+    )
+    for (i in tries) {
+        try { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); ctx.startActivity(i); return } catch (_: Throwable) {}
+    }
+}
+
+fun openUrl(ctx: Context, url: String) {
+    try {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Throwable) {
+        Toast.makeText(ctx, "لا يوجد متصفح على الشاشة", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+fun SoundDiagPanel(vm: AppVm) {
+    val ctx = LocalContext.current
+    val log by vm.soundLog.collectAsState()
+    Panel(Modifier.fillMaxWidth()) {
+        Text("🔊 تشخيص الصوت", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text("اضغط كل زر واستمع. الزر الذي تسمعه يخبرنا أي طريقة تعمل في شاشتك، وأرسل لي النتيجة.", color = Dim, fontSize = 12.sp)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { vm.soundTest(0) }) { Text("1) نغمة") }
+            Button(onClick = { vm.soundTest(1) }) { Text("2) نغمة نظام") }
+            Button(onClick = { vm.soundTest(2) }) { Text("3) صوت إشعار") }
+            Button(onClick = { vm.soundTest(3) }) { Text("4) نطق عربي") }
+            Button(onClick = { vm.soundTest(4) }) { Text("5) نطق إنجليزي") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+            OutlinedButton(onClick = { volume(ctx, AudioManager.ADJUST_RAISE) }) { Text("🔊 رفع الصوت") }
+            OutlinedButton(onClick = { openTtsSettings(ctx) }) { Text("⚙ إعدادات النطق / تثبيت العربية") }
+        }
+        if (log.isNotBlank()) Text(log, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+// ------------------------------------------------------------------ الإنترنت (السحابة)
+@Composable
+fun CloudTab(vm: AppVm) {
+    val ctx = LocalContext.current
+    val info by vm.cloud.collectAsState()
+    val busy by vm.cloudBusy.collectAsState()
+    val s by vm.settings.collectAsState()
+    val st by vm.stored.collectAsState()
+    var code by remember { mutableStateOf("") }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Panel(Modifier.fillMaxWidth()) {
+                Text("☁️ الإنترنت والسحابة", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("بيانات رسمية مجانية من NHTSA (الاستدعاءات والشكاوى وفك رقم الشاصي لروج 2019)، وبحث ذكي عن الأعطال عبر Claude إذا أضفت مفتاح API.", color = Dim, fontSize = 12.sp)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { vm.loadCloud() }) { Text(if (busy) "جارِ التحميل..." else "🔄 تحميل من الإنترنت") }
+                    OutlinedButton(onClick = { openUrl(ctx, "https://www.nhtsa.gov/recalls") }) { Text("🌐 فحص استدعاءات الـVIN في موقع NHTSA") }
+                }
+            }
+        }
+        item {
+            Panel(Modifier.fillMaxWidth()) {
+                Text("بحث سحابي عن عطل", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text(
+                    if (s.apiKey.isBlank()) "يحتاج مفتاح API من الإعدادات. ملاحظة: اشتراك تطبيق Claude لا يشمل API، والمفتاح يُحاسَب حسب الاستخدام (كلفة الطلب الواحد قليلة)."
+                    else "المفتاح موجود. سيبحث Claude في الإنترنت ويلخّص المصادر بالعربي.",
+                    color = if (s.apiKey.isBlank()) Warn else Good, fontSize = 12.sp
+                )
+                OutlinedTextField(
+                    code, { code = it.uppercase() }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    label = { Text("كود العطل (مثال: P0420)" + (st.firstOrNull()?.let { " — الحالي: $it" } ?: "")) }
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { vm.cloudSearch(code.ifBlank { st.firstOrNull() ?: "" }) }) { Text("☁️ ابحث وحلّل") }
+                    OutlinedButton(onClick = {
+                        val q = code.ifBlank { st.firstOrNull() ?: "" }
+                        if (q.isNotBlank()) openUrl(ctx, "https://www.google.com/search?q=" + Uri.encode("$q Nissan Rogue 2019"))
+                    }) { Text("🌐 بحث في المتصفح") }
+                }
+            }
+        }
+        info?.let { ci ->
+            if (ci.error.isNotBlank()) item { Panel(Modifier.fillMaxWidth()) { Text(ci.error, color = Warn, fontSize = 13.sp) } }
+            if (ci.vinFields.isNotEmpty()) item {
+                Panel(Modifier.fillMaxWidth()) {
+                    Text("فك رقم الشاصي (رسمي)", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    ci.vinFields.forEach { (k, v) ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                            Text(k, color = Dim, modifier = Modifier.weight(0.4f), fontSize = 13.sp)
+                            Text(v, modifier = Modifier.weight(0.6f), fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+            item {
+                Panel(Modifier.fillMaxWidth()) {
+                    Text("استدعاءات روج 2019 (${ci.recalls.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("استدعاءات عامة للطراز والسنة وليست خاصة بسيارتك. للتأكد من سيارتك افحص الـVIN في موقع NHTSA أو الوكالة. النصوص بالإنجليزية كما هي.", color = Dim, fontSize = 12.sp)
+                }
+            }
+            items(ci.recalls.take(25)) { r ->
+                Panel(Modifier.fillMaxWidth()) {
+                    Text("${r.id} • ${r.component}", color = Accent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(r.summary.take(420), fontSize = 12.sp)
+                    if (r.remedy.isNotBlank()) Text("الإصلاح: " + r.remedy.take(280), color = Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+            if (ci.complaintCount > 0) item {
+                Panel(Modifier.fillMaxWidth()) {
+                    Text("شكاوى الملاك (${ci.complaintCount})", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("أكثر الأنظمة المذكورة في شكاوى روج 2019 المسجلة لدى NHTSA:", color = Dim, fontSize = 12.sp)
+                    ci.topComponents.forEach { (k, n) -> Text("• $k — $n", fontSize = 13.sp) }
+                }
             }
         }
     }
