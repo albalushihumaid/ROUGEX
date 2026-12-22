@@ -12,6 +12,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - name: Prepare launcher icon
+        run: |
+          mkdir -p app/src/main/res/drawable-nodpi
+          if [ -f icon.b64 ]; then
+            base64 -d icon.b64 > app/src/main/res/drawable-nodpi/ic_launcher.png
+          else
+            printf '<shape xmlns:android="http://schemas.android.com/apk/res/android"><solid android:color="#0B1A33"/></shape>' > app/src/main/res/drawable-nodpi/ic_launcher.xml
+          fi
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
