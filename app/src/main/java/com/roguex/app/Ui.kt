@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothDevice
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -131,9 +132,9 @@ fun Empty(msg: String) {
 
 // ------------------------------------------------------------------ shell
 private val NAV = listOf(
-    "🏠" to "الرئيسية", "⚙️" to "بيانات المحرك", "⚠️" to "الأعطال", "❤️" to "الصحة", "🩺" to "الأعراض",
-    "🛠️" to "الصيانة", "📚" to "المكتبة", "🎛️" to "التطبيقات", "🕘" to "السجل", "📡" to "الاتصال",
-    "🔧" to "الإعدادات"
+    "🏠" to "الرئيسية", "🚗" to "وضع القيادة", "🧭" to "الرحلات", "⛽" to "المصاريف", "⚙️" to "بيانات المحرك",
+    "⚠️" to "الأعطال", "❤️" to "الصحة", "🩺" to "الأعراض", "🛠️" to "الصيانة", "📚" to "المكتبة",
+    "🎛️" to "التطبيقات", "🕘" to "السجل", "📡" to "الاتصال", "🔧" to "الإعدادات"
 )
 
 @Composable
@@ -147,13 +148,20 @@ fun RogueApp(vm: AppVm) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Surface(Modifier.fillMaxSize(), color = Bg, contentColor = Color.White) {
                 val ctx = LocalContext.current
-                var tab by remember { mutableIntStateOf(9) }
+                var tab by remember { mutableIntStateOf(12) }
                 val connected by vm.connected.collectAsState()
                 val pendingDoc by vm.pendingOpen.collectAsState()
                 val st by vm.settings.collectAsState()
                 val compact = LocalConfiguration.current.screenWidthDp < 700
+                val exportMessage by vm.exportMsg.collectAsState()
+                LaunchedEffect(exportMessage) {
+                    if (exportMessage.isNotBlank()) {
+                        Toast.makeText(ctx, exportMessage, Toast.LENGTH_LONG).show()
+                        vm.exportMsg.value = ""
+                    }
+                }
                 LaunchedEffect(connected) { if (connected) tab = 0 }
-                LaunchedEffect(pendingDoc) { if (pendingDoc != null) tab = 6 }
+                LaunchedEffect(pendingDoc) { if (pendingDoc != null) tab = 9 }
                 LaunchedEffect(Unit) { if (st.overlayOn && Overlay.canDraw(ctx)) Overlay.start(ctx) }
                 AiDialogHost(vm)
                 Column(
@@ -165,15 +173,18 @@ fun RogueApp(vm: AppVm) {
                     val content: @Composable () -> Unit = {
                         when (tab) {
                             0 -> Dashboard(vm)
-                            1 -> EngineScreen(vm)
-                            2 -> FaultsScreen(vm)
-                            3 -> HealthScreen(vm)
-                            4 -> SymptomsScreen()
-                            5 -> MaintScreen(vm)
-                            6 -> LibraryScreen(vm)
-                            7 -> AppsScreen(vm)
-                            8 -> HistoryScreen(vm)
-                            9 -> ConnectScreen(vm)
+                            1 -> DriveScreen(vm)
+                            2 -> TripsScreen(vm)
+                            3 -> ExpensesScreen(vm)
+                            4 -> EngineScreen(vm)
+                            5 -> FaultsScreen(vm)
+                            6 -> HealthScreen(vm)
+                            7 -> SymptomsScreen()
+                            8 -> MaintScreen(vm)
+                            9 -> LibraryScreen(vm)
+                            10 -> AppsScreen(vm)
+                            11 -> HistoryScreen(vm)
+                            12 -> ConnectScreen(vm)
                             else -> SettingsScreen(vm)
                         }
                     }
@@ -186,7 +197,7 @@ fun RogueApp(vm: AppVm) {
                             Box(Modifier.weight(1f).fillMaxHeight().padding(10.dp)) { content() }
                         }
                     }
-                    if (st.appsBar && !compact) AppsBar(vm) { tab = 7 }
+                    if (st.appsBar && !compact) AppsBar(vm) { tab = 10 }
                 }
             }
         }
@@ -565,6 +576,7 @@ fun EngineScreen(vm: AppVm) {
         verticalArrangement = Arrangement.spacedBy(10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item(span = { GridItemSpan(maxLineSpan) }) { RecordPanel(vm) }
         gridItems(PIDS.filter { it.id in sup }) { p ->
             SensorCard(p, iconFor(p.id), live[p.id], hist[p.id] ?: emptyList())
         }
@@ -728,7 +740,7 @@ fun ConnectScreen(vm: AppVm) {
                     Button(onClick = { if (!granted) launcher.launch(perms()) else vm.scanBle() }) {
                         Text(if (!granted) "منح صلاحيات البلوتوث" else if (scanning) "جارِ البحث..." else "بحث عن أجهزة")
                     }
-                    if (conn) OutlinedButton(onClick = { vm.disconnect() }) { Text("قطع الاتصال") }
+                    if (conn) OutlinedButton(onClick = { vm.userDisconnect() }) { Text("قطع الاتصال") }
                 }
             }
         }
@@ -742,7 +754,7 @@ fun ConnectScreen(vm: AppVm) {
             }
         }
         items(sorted) { d ->
-            Panel(Modifier.fillMaxWidth().clickable { vm.connect(d) }) {
+            Panel(Modifier.fillMaxWidth().clickable { vm.manualConnect(d) }) {
                 Text(devName(d), fontWeight = FontWeight.Bold)
                 Text(d.address, color = Dim, fontSize = 12.sp)
             }
@@ -830,6 +842,8 @@ fun FaultsScreen(vm: AppVm) {
                 Button(onClick = { vm.analyzeFaults() }) { Text("🤖 تحليل ذكي") }
             }
         }
+        item { ReadinessPanel(vm) }
+        item { FreezePanel(vm) }
         if (scanned && st.isEmpty() && pe.isEmpty() && pm.isEmpty()) item {
             Panel(Modifier.fillMaxWidth()) { Text("✅ لا توجد أعطال", color = Good, fontSize = 18.sp) }
         }
