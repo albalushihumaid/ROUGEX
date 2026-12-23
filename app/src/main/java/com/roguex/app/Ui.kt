@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +79,7 @@ import androidx.core.content.ContextCompat
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.widthIn
@@ -149,6 +151,7 @@ fun RogueApp(vm: AppVm) {
                 val connected by vm.connected.collectAsState()
                 val pendingDoc by vm.pendingOpen.collectAsState()
                 val st by vm.settings.collectAsState()
+                val compact = LocalConfiguration.current.screenWidthDp < 700
                 LaunchedEffect(connected) { if (connected) tab = 0 }
                 LaunchedEffect(pendingDoc) { if (pendingDoc != null) tab = 6 }
                 LaunchedEffect(Unit) { if (st.overlayOn && Overlay.canDraw(ctx)) Overlay.start(ctx) }
@@ -157,27 +160,33 @@ fun RogueApp(vm: AppVm) {
                     Modifier.fillMaxSize()
                         .background(Brush.verticalGradient(listOf(Color(0xFF040913), Color(0xFF0A1B3A))))
                 ) {
-                    TopBar(vm)
+                    TopBar(vm, compact)
                     AlertBanner(vm.alerts)
-                    Row(Modifier.weight(1f).fillMaxWidth()) {
-                        NavRail(tab) { tab = it }
-                        Box(Modifier.weight(1f).fillMaxHeight().padding(10.dp)) {
-                            when (tab) {
-                                0 -> Dashboard(vm)
-                                1 -> EngineScreen(vm)
-                                2 -> FaultsScreen(vm)
-                                3 -> HealthScreen(vm)
-                                4 -> SymptomsScreen()
-                                5 -> MaintScreen(vm)
-                                6 -> LibraryScreen(vm)
-                                7 -> AppsScreen(vm)
-                                8 -> HistoryScreen(vm)
-                                9 -> ConnectScreen(vm)
-                                else -> SettingsScreen(vm)
-                            }
+                    val content: @Composable () -> Unit = {
+                        when (tab) {
+                            0 -> Dashboard(vm)
+                            1 -> EngineScreen(vm)
+                            2 -> FaultsScreen(vm)
+                            3 -> HealthScreen(vm)
+                            4 -> SymptomsScreen()
+                            5 -> MaintScreen(vm)
+                            6 -> LibraryScreen(vm)
+                            7 -> AppsScreen(vm)
+                            8 -> HistoryScreen(vm)
+                            9 -> ConnectScreen(vm)
+                            else -> SettingsScreen(vm)
                         }
                     }
-                    if (st.appsBar) AppsBar(vm) { tab = 7 }
+                    if (compact) {
+                        Box(Modifier.weight(1f).fillMaxWidth().padding(8.dp)) { content() }
+                        BottomNav(tab) { tab = it }
+                    } else {
+                        Row(Modifier.weight(1f).fillMaxWidth()) {
+                            NavRail(tab) { tab = it }
+                            Box(Modifier.weight(1f).fillMaxHeight().padding(10.dp)) { content() }
+                        }
+                    }
+                    if (st.appsBar && !compact) AppsBar(vm) { tab = 7 }
                 }
             }
         }
@@ -210,7 +219,27 @@ fun NavRail(sel: Int, onSel: (Int) -> Unit) {
 }
 
 @Composable
-fun TopBar(vm: AppVm) {
+fun BottomNav(sel: Int, onSel: (Int) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(Color(0xFF0F151D)).horizontalScroll(rememberScrollState()).padding(vertical = 4.dp)
+    ) {
+        NAV.forEachIndexed { i, (ic, lb) ->
+            val on = i == sel
+            Column(
+                Modifier.width(80.dp).clip(RoundedCornerShape(12.dp))
+                    .background(if (on) Color(0x332DB8FF) else Color.Transparent)
+                    .clickable { onSel(i) }.padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(ic, fontSize = 24.sp)
+                Text(lb, fontSize = 11.sp, color = if (on) Accent else Dim, maxLines = 1, textAlign = TextAlign.Center)
+            }
+        }
+    }
+}
+
+@Composable
+fun TopBar(vm: AppVm, compact: Boolean = false) {
     val st by vm.status.collectAsState()
     val c by vm.connected.collectAsState()
     val mil by vm.mil.collectAsState()
@@ -233,8 +262,8 @@ fun TopBar(vm: AppVm) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text("ROGUE ", fontSize = 26.sp, fontWeight = FontWeight.ExtraBold, fontStyle = FontStyle.Italic)
-                    Text("X", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, fontStyle = FontStyle.Italic, color = Bad)
+                    Text("ROGUE ", fontSize = if (compact) 20.sp else 26.sp, fontWeight = FontWeight.ExtraBold, fontStyle = FontStyle.Italic)
+                    Text("X", fontSize = if (compact) 24.sp else 30.sp, fontWeight = FontWeight.ExtraBold, fontStyle = FontStyle.Italic, color = Bad)
                 }
                 Text("NISSAN ROGUE 2019", fontSize = 11.sp, letterSpacing = 3.sp, color = Dim)
             }
@@ -245,14 +274,18 @@ fun TopBar(vm: AppVm) {
             Spacer(Modifier.width(8.dp))
         }
         if (mil == true) {
-            Text("🔴 لمبة المحرك", color = Bad, fontSize = 12.sp)
+            Text(if (compact) "🔴" else "🔴 لمبة المحرك", color = Bad, fontSize = 12.sp)
             Spacer(Modifier.width(10.dp))
         }
-        Text("$odo كم", color = Dim, fontSize = 12.sp)
-        Spacer(Modifier.width(12.dp))
+        if (!compact) {
+            Text("$odo كم", color = Dim, fontSize = 12.sp)
+            Spacer(Modifier.width(12.dp))
+        }
         Box(Modifier.size(10.dp).clip(CircleShape).background(if (c) Good else Bad))
-        Spacer(Modifier.width(6.dp))
-        Text(st, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 230.dp))
+        if (!compact) {
+            Spacer(Modifier.width(6.dp))
+            Text(st, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 230.dp))
+        }
     }
 }
 
@@ -409,6 +442,7 @@ fun Dashboard(vm: AppVm) {
     val dev by vm.deviceName.collectAsState()
     val h = HealthScorer.score((stored + pending).distinct(), live, mil == true)
     val cool = live["05"]; val volt = live["42"]
+    val narrow = LocalConfiguration.current.screenWidthDp < 700
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val cols = (maxWidth / 175.dp).toInt().coerceIn(2, 5)
@@ -418,74 +452,39 @@ fun Dashboard(vm: AppVm) {
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(Modifier.fillMaxWidth().height(132.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // حالة السيارة
-                    Panel(Modifier.weight(1.2f).fillMaxHeight(), Arrangement.Center) {
-                        val col = if (!conn) Dim else if (h.total >= 80) Good else if (h.total >= 55) Warn else Bad
-                        val word = if (!conn) "—" else if (h.total >= 80) "جيدة" else if (h.total >= 55) "تحتاج انتباه" else "سيئة"
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("🚘", fontSize = 40.sp)
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text("حالة السيارة", color = Dim, fontSize = 13.sp)
-                                Text(word, color = col, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Box(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xFF22324D))) {
-                            Box(
-                                Modifier.fillMaxWidth(if (conn) h.total / 100f else 0f).fillMaxHeight()
-                                    .background(Brush.horizontalGradient(listOf(col, col.copy(alpha = 0.6f))))
-                            )
-                        }
+                if (narrow) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CarCard(Modifier.fillMaxWidth().height(150.dp))
+                        ConnCard(Modifier.fillMaxWidth().height(132.dp), conn, dev, vin)
+                        StatusCard(Modifier.fillMaxWidth().height(120.dp), conn, h.total)
                     }
-                    // الاتصال
-                    Panel(Modifier.weight(1.5f).fillMaxHeight(), Arrangement.Center) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(54.dp).clip(CircleShape).background(if (conn) Good else Bad),
-                                contentAlignment = Alignment.Center
-                            ) { Text(if (conn) "✓" else "✕", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White) }
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    if (conn) "${dev.ifBlank { "OBD" }} ✓ متصل" else "غير متصل — افتح «الاتصال»",
-                                    fontSize = 17.sp, fontWeight = FontWeight.Bold, color = if (conn) Color.White else Warn
-                                )
-                                Text("ROGUE 2019", fontSize = 13.sp, color = Dim)
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        HorizontalDivider(color = Color(0x332F8CFF))
-                        Spacer(Modifier.height(6.dp))
-                        Text("🚗  ${vin ?: MY_VIN}", fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    }
-                    // صورة السيارة
-                    Box(
-                        Modifier.weight(1.1f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
-                            .border(1.dp, Color(0x802F8CFF), RoundedCornerShape(18.dp))
-                    ) {
-                        val car = remember { CarImage.bitmap() }
-                        Image(
-                            bitmap = car, contentDescription = null,
-                            contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()
-                        )
+                } else {
+                    Row(Modifier.fillMaxWidth().height(132.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StatusCard(Modifier.weight(1.2f).fillMaxHeight(), conn, h.total)
+                        ConnCard(Modifier.weight(1.5f).fillMaxHeight(), conn, dev, vin)
+                        CarCard(Modifier.weight(1.1f).fillMaxHeight())
                     }
                 }
             }
             item(span = { GridItemSpan(maxLineSpan) }) {
+                val gd = if (narrow) 140.dp else 165.dp
+                val g1: @Composable () -> Unit = { Gauge("الدورات", live["0C"], 0.0, 7000.0, "rpm", Color(0xFF00E5FF), gd, 0, Color(0xFF2979FF), "⚙️") }
+                val g2: @Composable () -> Unit = { Gauge("السرعة", live["0D"], 0.0, 220.0, "km/h", Color(0xFF29B6F6), gd, 0, Color(0xFF1565C0), "⏱️") }
+                val g3: @Composable () -> Unit = {
+                    Gauge("الحرارة", cool, 40.0, 130.0, "°C", Color(0xFFFFCA28), gd, 0,
+                        if (cool != null && cool > 108) Bad else Color(0xFFFF6D00), "🌡️")
+                }
+                val g4: @Composable () -> Unit = {
+                    Gauge("البطارية", volt, 10.0, 16.0, "V", Color(0xFF69F0AE), gd, 1,
+                        if (volt != null && (volt < 11.8 || volt > 15.2)) Bad else Color(0xFF00C853), "🔋")
+                }
                 Panel(Modifier.fillMaxWidth()) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        Gauge("الدورات", live["0C"], 0.0, 7000.0, "rpm", Color(0xFF00E5FF), 165.dp, 0, Color(0xFF2979FF), "⚙️")
-                        Gauge("السرعة", live["0D"], 0.0, 220.0, "km/h", Color(0xFF29B6F6), 165.dp, 0, Color(0xFF1565C0), "⏱️")
-                        Gauge(
-                            "الحرارة", cool, 40.0, 130.0, "°C", Color(0xFFFFCA28), 165.dp, 0,
-                            if (cool != null && cool > 108) Bad else Color(0xFFFF6D00), "🌡️"
-                        )
-                        Gauge(
-                            "البطارية", volt, 10.0, 16.0, "V", Color(0xFF69F0AE), 165.dp, 1,
-                            if (volt != null && (volt < 11.8 || volt > 15.2)) Bad else Color(0xFF00C853), "🔋"
-                        )
+                    if (narrow) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) { g1(); g2() }
+                        Spacer(Modifier.height(8.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) { g3(); g4() }
+                    } else {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) { g1(); g2(); g3(); g4() }
                     }
                 }
             }
@@ -494,6 +493,63 @@ fun Dashboard(vm: AppVm) {
                 SensorCard(PIDS.firstOrNull { it.id == id }, icon, live[id], hist[id] ?: emptyList())
             }
         }
+    }
+}
+
+@Composable
+fun StatusCard(modifier: Modifier, conn: Boolean, total: Int) {
+    Panel(modifier, Arrangement.Center) {
+        val col = if (!conn) Dim else if (total >= 80) Good else if (total >= 55) Warn else Bad
+        val word = if (!conn) "—" else if (total >= 80) "جيدة" else if (total >= 55) "تحتاج انتباه" else "سيئة"
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("🚘", fontSize = 40.sp)
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text("حالة السيارة", color = Dim, fontSize = 13.sp)
+                Text(word, color = col, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xFF22324D))) {
+            Box(
+                Modifier.fillMaxWidth(if (conn) total / 100f else 0f).fillMaxHeight()
+                    .background(Brush.horizontalGradient(listOf(col, col.copy(alpha = 0.6f))))
+            )
+        }
+    }
+}
+
+@Composable
+fun ConnCard(modifier: Modifier, conn: Boolean, dev: String, vin: String?) {
+    Panel(modifier, Arrangement.Center) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(54.dp).clip(CircleShape).background(if (conn) Good else Bad),
+                contentAlignment = Alignment.Center
+            ) { Text(if (conn) "✓" else "✕", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    if (conn) "${dev.ifBlank { "OBD" }} ✓ متصل" else "غير متصل — افتح «الاتصال»",
+                    fontSize = 17.sp, fontWeight = FontWeight.Bold, color = if (conn) Color.White else Warn
+                )
+                Text("ROGUE 2019", fontSize = 13.sp, color = Dim)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        HorizontalDivider(color = Color(0x332F8CFF))
+        Spacer(Modifier.height(6.dp))
+        Text("🚗  ${vin ?: MY_VIN}", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+fun CarCard(modifier: Modifier) {
+    Box(
+        modifier.clip(RoundedCornerShape(18.dp)).border(1.dp, Color(0x802F8CFF), RoundedCornerShape(18.dp))
+    ) {
+        val car = remember { CarImage.bitmap() }
+        Image(bitmap = car, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
     }
 }
 
@@ -793,6 +849,7 @@ fun HealthScreen(vm: AppVm) {
     val conn by vm.connected.collectAsState()
     if (!conn) { Empty("اتصل بالسيارة أولاً من تبويب «الاتصال»"); return }
     val h = HealthScorer.score((st + pe).distinct(), live, mil == true)
+    val small = if (LocalConfiguration.current.screenWidthDp < 700) 78.dp else 120.dp
     fun col(v: Int) = if (v >= 80) Good else if (v >= 55) Warn else Bad
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Panel(Modifier.fillMaxWidth()) {
@@ -801,10 +858,10 @@ fun HealthScreen(vm: AppVm) {
                 Gauge("الإجمالي", h.total.toDouble(), 0.0, 100.0, "/100", col(h.total), 170.dp)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                Gauge("المحرك", h.engine.toDouble(), 0.0, 100.0, "/100", col(h.engine), 120.dp)
-                Gauge("الناقل", h.trans.toDouble(), 0.0, 100.0, "/100", col(h.trans), 120.dp)
-                Gauge("الكهرباء", h.elec.toDouble(), 0.0, 100.0, "/100", col(h.elec), 120.dp)
-                Gauge("الانبعاثات", h.emis.toDouble(), 0.0, 100.0, "/100", col(h.emis), 120.dp)
+                Gauge("المحرك", h.engine.toDouble(), 0.0, 100.0, "/100", col(h.engine), small)
+                Gauge("الناقل", h.trans.toDouble(), 0.0, 100.0, "/100", col(h.trans), small)
+                Gauge("الكهرباء", h.elec.toDouble(), 0.0, 100.0, "/100", col(h.elec), small)
+                Gauge("الانبعاثات", h.emis.toDouble(), 0.0, 100.0, "/100", col(h.emis), small)
             }
         }
         Panel(Modifier.fillMaxWidth()) {
