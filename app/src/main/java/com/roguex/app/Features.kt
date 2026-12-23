@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -22,8 +23,10 @@ import android.media.AudioTrack
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
@@ -47,6 +50,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -69,7 +73,10 @@ data class AppSettings(
     val pinned: List<String> = emptyList(),
     val pinsInit: Boolean = false,
     val apiKey: String = "",
-    val aiModel: String = "claude-sonnet-5-5"
+    val aiModel: String = "claude-sonnet-5-5",
+    val speedCal: Double = 0.0,
+    val lastDevice: String = "",
+    val autoConnect: Boolean = true
 )
 
 class SettingsStore(ctx: Context) {
@@ -91,7 +98,10 @@ class SettingsStore(ctx: Context) {
             pinned = (sp.getString("pinned", "") ?: "").split(',').filter { it.isNotBlank() },
             pinsInit = sp.getBoolean("pinsInit", d.pinsInit),
             apiKey = sp.getString("apiKey", "") ?: "",
-            aiModel = sp.getString("aiModel", d.aiModel) ?: d.aiModel
+            aiModel = sp.getString("aiModel", d.aiModel) ?: d.aiModel,
+            speedCal = sp.getFloat("speedCal", 0f).toDouble(),
+            lastDevice = sp.getString("lastDevice", "") ?: "",
+            autoConnect = sp.getBoolean("autoConnect", true)
         )
     }
 
@@ -104,6 +114,8 @@ class SettingsStore(ctx: Context) {
             .putBoolean("overlay", s.overlayOn).putBoolean("appsBar", s.appsBar)
             .putString("pinned", s.pinned.joinToString(",")).putBoolean("pinsInit", s.pinsInit)
             .putString("apiKey", s.apiKey).putString("aiModel", s.aiModel)
+            .putFloat("speedCal", s.speedCal.toFloat()).putString("lastDevice", s.lastDevice)
+            .putBoolean("autoConnect", s.autoConnect)
             .apply()
     }
 }
@@ -1065,5 +1077,125 @@ object Cloud {
 
         val top = comps.entries.sortedByDescending { it.value }.take(8).map { it.key to it.value }
         return CloudInfo(fields, recalls, count, top, errors.joinToString("\n"))
+    }
+}
+
+
+// =====================================================================
+//  المصاريف والرحلات والتصدير
+// =====================================================================
+data class Expense(val id: Long, val time: Long, val type: String, val odo: Int, val cost: Double, val liters: Double, val note: String)
+data class TripRec(val start: Long, val end: Long, val km: Double, val movingSec: Long, val maxKph: Double, val fuelL: Double, val hasFuel: Boolean)
+data class TripLive(val startMs: Long, val km: Double, val movingSec: Long, val maxKph: Double, val fuelL: Double, val hasFuel: Boolean)
+
+val EXPENSE_TYPES = listOf("وقود", "صيانة", "إصلاح", "تأمين", "أخرى")
+
+class ExpenseStore(ctx: Context) {
+    private val sp = ctx.getSharedPreferences("roguex_expenses", Context.MODE_PRIVATE)
+
+    fun load(): List<Expense> {
+        val a = JSONArray(sp.getString("list", "[]"))
+        return (0 until a.length()).map {
+            val o = a.getJSONObject(it)
+            Expense(o.getLong("id"), o.getLong("t"), o.getString("type"), o.getInt("odo"),
+                o.getDouble("cost"), o.getDouble("l"), o.optString("note"))
+        }
+    }
+
+    fun save(l: List<Expense>) {
+        val a = JSONArray()
+        l.forEach {
+            a.put(JSONObject().put("id", it.id).put("t", it.time).put("type", it.type).put("odo", it.odo)
+                .put("cost", it.cost).put("l", it.liters).put("note", it.note))
+        }
+        sp.edit().putString("list", a.toString()).apply()
+    }
+}
+
+class TripStore(ctx: Context) {
+    private val sp = ctx.getSharedPreferences("roguex_trips", Context.MODE_PRIVATE)
+
+    fun load(): List<TripRec> {
+        val a = JSONArray(sp.getString("list", "[]"))
+        return (0 until a.length()).map {
+            val o = a.getJSONObject(it)
+            TripRec(o.getLong("s"), o.getLong("e"), o.getDouble("km"), o.getLong("mv"), o.getDouble("mx"),
+                o.getDouble("f"), o.getBoolean("hf"))
+        }
+    }
+
+    fun add(t: TripRec) {
+        val l = (listOf(t) + load()).take(60)
+        val a = JSONArray()
+        l.forEach {
+            a.put(JSONObject().put("s", it.start).put("e", it.end).put("km", it.km).put("mv", it.movingSec)
+                .put("mx", it.maxKph).put("f", it.fuelL).put("hf", it.hasFuel))
+        }
+        sp.edit().putString("list", a.toString()).apply()
+    }
+}
+
+object FuelMath {
+    /** معدل الوقود باللتر/ساعة: من حساس معدل الوقود إن وُجد، وإلا تقدير من تدفق الهواء */
+    fun rateLph(l: Map<String, Double>): Double? {
+        l["5E"]?.let { return it }
+        val maf = l["10"] ?: return null
+        return maf * 3600.0 / (14.7 * 745.0)
+    }
+
+    fun avgL100(list: List<Expense>): Double? {
+        val f = list.filter { it.type == "وقود" && it.liters > 0 && it.odo > 0 }.sortedBy { it.odo }
+        if (f.size < 2) return null
+        var liters = 0.0
+        var km = 0.0
+        for (i in 1 until f.size) {
+            val d = f[i].odo - f[i - 1].odo
+            if (d > 0) { km += d; liters += f[i].liters }
+        }
+        return if (km > 0) liters / km * 100.0 else null
+    }
+
+    fun lastPricePerLiter(list: List<Expense>): Double? =
+        list.filter { it.type == "وقود" && it.liters > 0 && it.cost > 0 }.maxByOrNull { it.time }?.let { it.cost / it.liters }
+
+    fun costPerKm(list: List<Expense>): Double? {
+        val f = list.filter { it.type == "وقود" && it.cost > 0 && it.odo > 0 }.sortedBy { it.odo }
+        if (f.size < 2) return null
+        val km = f.last().odo - f.first().odo
+        val cost = f.drop(1).sumOf { it.cost }
+        return if (km > 0) cost / km else null
+    }
+
+    fun monthCost(list: List<Expense>): Double {
+        val now = Calendar.getInstance()
+        val y = now.get(Calendar.YEAR)
+        val m = now.get(Calendar.MONTH)
+        return list.filter {
+            val c = Calendar.getInstance()
+            c.timeInMillis = it.time
+            c.get(Calendar.YEAR) == y && c.get(Calendar.MONTH) == m
+        }.sumOf { it.cost }
+    }
+}
+
+object Exporter {
+    /** يحفظ ملف CSV في مجلد التنزيلات/RogueX ويعيد وصف المكان */
+    fun save(ctx: Context, name: String, text: String): String? {
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val cv = ContentValues()
+                cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                cv.put(MediaStore.MediaColumns.MIME_TYPE, "text/csv")
+                cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/RogueX")
+                val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return null
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(("\uFEFF" + text).toByteArray()) }
+                "Downloads/RogueX/$name"
+            } else {
+                val dir = ctx.getExternalFilesDir("exports") ?: return null
+                dir.mkdirs()
+                File(dir, name).writeText("\uFEFF" + text)
+                dir.path + "/" + name
+            }
+        } catch (_: Throwable) { null }
     }
 }
