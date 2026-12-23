@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -730,6 +731,7 @@ fun SettingsScreen(vm: AppVm) {
                 )
             }
         }
+        item { SpeedConnPanel(vm) }
         item { SoundDiagPanel(vm) }
         item {
             Panel(Modifier.fillMaxWidth()) {
@@ -913,6 +915,323 @@ fun CloudTab(vm: AppVm) {
                     ci.topComponents.forEach { (k, n) -> Text("• $k — $n", fontSize = 13.sp) }
                 }
             }
+        }
+    }
+}
+
+
+// =====================================================================
+//  جاهزية الفحص ولقطة العطل
+// =====================================================================
+@Composable
+fun ReadinessPanel(vm: AppVm) {
+    val r by vm.readiness.collectAsState()
+    val mil by vm.mil.collectAsState()
+    val list = r ?: return
+    val supported = list.filter { it.supported }
+    val notReady = supported.filter { !it.ready }
+    val ok = notReady.isEmpty() && mil != true
+    Panel(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("جاهزية الفحص الفني", fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+            Text(if (ok) "✅ جاهزة" else "⏳ غير جاهزة", color = if (ok) Good else Warn, fontWeight = FontWeight.Bold)
+        }
+        if (mil == true) Text("لمبة المحرك مضيئة، وهذا وحده يمنع النجاح عادة.", color = Bad, fontSize = 13.sp)
+        if (notReady.isNotEmpty()) Text("غير مكتملة: " + notReady.joinToString("، ") { it.name }, color = Warn, fontSize = 13.sp)
+        list.forEach { m ->
+            val icon = if (!m.supported) "➖" else if (m.ready) "✅" else "⏳"
+            Text("$icon ${m.name}" + (if (!m.supported) " (غير مدعوم)" else ""), fontSize = 13.sp,
+                color = if (!m.supported) Dim else Color.White, modifier = Modifier.padding(top = 3.dp))
+        }
+        Text(
+            "المونيتورات تُصفَّر بعد مسح الأعطال أو فصل البطارية، وتحتاج عادة أياماً من القيادة المتنوعة (طريق سريع وزحمة) لتكتمل. " +
+                "شروط النجاح تحددها جهة الفحص، فاعتبر هذه الصفحة مؤشراً أولياً.",
+            color = Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp)
+        )
+    }
+}
+
+@Composable
+fun FreezePanel(vm: AppVm) {
+    val f by vm.freeze.collectAsState()
+    val fr = f ?: return
+    Panel(Modifier.fillMaxWidth()) {
+        Text("📸 لقطة العطل (Freeze Frame)", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+        Text("حالة المحرك لحظة تسجيل العطل ${fr.code} — ${Knowledge.dtc(fr.code).title}", color = Dim, fontSize = 12.sp)
+        PIDS.filter { it.id in fr.values }.forEach { p ->
+            val v = fr.values.getValue(p.id)
+            Text("• ${p.name}: " + "%.${p.decimals}f".format(v) + " " + p.unit, fontSize = 13.sp, modifier = Modifier.padding(top = 2.dp))
+        }
+        Text("تفيد في معرفة الظروف: هل ظهر العطل على بارد أم على ساخن، وعلى سرعة عالية أم عند الخمول.", color = Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+@Composable
+fun RecordPanel(vm: AppVm) {
+    val rec by vm.recording.collectAsState()
+    val rows by vm.recRows.collectAsState()
+    Panel(Modifier.fillMaxWidth()) {
+        Text("🎙 تسجيل القراءات وتصديرها (CSV)", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text("يسجل كل الحساسات المدعومة أثناء القيادة. عند الإيقاف يُحفظ ملف في مجلد التنزيلات/RogueX، تفتحه بإكسل أو ترسله للورشة.", color = Dim, fontSize = 12.sp)
+        Spacer(Modifier.height(6.dp))
+        if (rec) Button(onClick = { vm.stopRecording() }) { Text("⏹ إيقاف وحفظ ($rows صف)") }
+        else Button(onClick = { vm.startRecording() }) { Text("⏺ بدء التسجيل") }
+    }
+}
+
+// =====================================================================
+//  المصاريف
+// =====================================================================
+@Composable
+private fun Stat(value: String, label: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp)
+        Text(label, color = Dim, fontSize = 12.sp, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+fun ExpenseDialog(odo: Int, onDismiss: () -> Unit, onSave: (Expense) -> Unit) {
+    var type by remember { mutableStateOf("وقود") }
+    var cost by remember { mutableStateOf("") }
+    var liters by remember { mutableStateOf("") }
+    var od by remember { mutableStateOf(if (odo > 0) odo.toString() else "") }
+    var note by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("إضافة مصروف") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Chips(EXPENSE_TYPES, EXPENSE_TYPES.indexOf(type)) { type = EXPENSE_TYPES[it] }
+                OutlinedTextField(cost, { cost = it }, label = { Text("التكلفة") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                if (type == "وقود") OutlinedTextField(liters, { liters = it }, label = { Text("اللترات") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                OutlinedTextField(od, { od = it.filter { c -> c.isDigit() } }, label = { Text("عداد الكيلومترات") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                OutlinedTextField(note, { note = it }, label = { Text("ملاحظة") })
+                if (type == "وقود") Text("لحساب الاستهلاك بدقة: املأ الخزان بالكامل في كل تعبئة وسجّل عداد الكيلومترات.", color = Dim, fontSize = 11.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val c = cost.replace(',', '.').toDoubleOrNull() ?: 0.0
+                val l = if (type == "وقود") (liters.replace(',', '.').toDoubleOrNull() ?: 0.0) else 0.0
+                val t = System.currentTimeMillis()
+                onSave(Expense(t, t, type, od.toIntOrNull() ?: 0, c, l, note))
+            }) { Text("حفظ") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
+    )
+}
+
+@Composable
+fun ExpensesScreen(vm: AppVm) {
+    val list by vm.expenses.collectAsState()
+    val odo by vm.odo.collectAsState()
+    var dlg by remember { mutableStateOf(false) }
+    val avg = FuelMath.avgL100(list)
+    val cpk = FuelMath.costPerKm(list)
+    if (dlg) ExpenseDialog(odo, { dlg = false }) { vm.addExpense(it); dlg = false }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Panel(Modifier.fillMaxWidth()) {
+                Text("⛽ الوقود والمصاريف", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    Stat("%.2f".format(FuelMath.monthCost(list)), "هذا الشهر")
+                    Stat("%.2f".format(list.sumOf { it.cost }), "الإجمالي")
+                    Stat(avg?.let { "%.1f".format(it) } ?: "—", "لتر/100كم")
+                    Stat(cpk?.let { "%.3f".format(it) } ?: "—", "وقود/كم")
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { dlg = true }) { Text("➕ إضافة") }
+                    OutlinedButton(onClick = { vm.exportExpenses() }) { Text("📤 تصدير CSV") }
+                }
+            }
+        }
+        items(list) { e ->
+            Panel(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(e.type + " — " + "%.2f".format(e.cost), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(
+                            stamp(e.time) + (if (e.odo > 0) " • ${e.odo} كم" else "") +
+                                (if (e.liters > 0) " • " + "%.1f".format(e.liters) + " لتر" else ""),
+                            color = Dim, fontSize = 12.sp
+                        )
+                        if (e.note.isNotBlank()) Text(e.note, fontSize = 13.sp)
+                    }
+                    TextButton(onClick = { vm.deleteExpense(e.id) }) { Text("🗑") }
+                }
+            }
+        }
+        if (list.isEmpty()) item { Panel(Modifier.fillMaxWidth()) { Text("لا توجد مصاريف بعد. سجّل أول تعبئة وقود لتبدأ المتابعة.", color = Dim) } }
+    }
+}
+
+// =====================================================================
+//  الرحلات
+// =====================================================================
+private fun fmtDur(sec: Long): String {
+    val h = sec / 3600
+    val m = (sec % 3600) / 60
+    return if (h > 0) "${h}س ${m}د" else "${m}د ${sec % 60}ث"
+}
+
+@Composable
+fun TripsScreen(vm: AppVm) {
+    val trips by vm.trips.collectAsState()
+    val tl by vm.tripLive.collectAsState()
+    val live by vm.live.collectAsState()
+    val exp by vm.expenses.collectAsState()
+    val price = FuelMath.lastPricePerLiter(exp)
+    val rate = FuelMath.rateLph(live)
+    val spd = live["0D"]
+    val instant = if (rate != null && spd != null && spd > 5) rate / spd * 100 else null
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Panel(Modifier.fillMaxWidth()) {
+                Text("🧭 الرحلة الحالية", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                val t = tl
+                if (t == null) {
+                    Text("لا توجد رحلة جارية. تبدأ تلقائياً عند التحرك وتنتهي بعد توقف 3 دقائق أو قطع الاتصال.", color = Dim, fontSize = 13.sp)
+                } else {
+                    val h = t.movingSec / 3600.0
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        Stat("%.1f".format(t.km), "كم")
+                        Stat(fmtDur(t.movingSec), "المدة")
+                        Stat(if (h > 0) "%.0f".format(t.km / h) else "—", "المتوسط كم/س")
+                        Stat("%.0f".format(t.maxKph), "الأعلى")
+                    }
+                    if (t.hasFuel && t.km > 0.2) {
+                        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            Stat("%.2f".format(t.fuelL), "لتر")
+                            Stat("%.1f".format(t.fuelL / t.km * 100), "لتر/100كم")
+                            if (price != null) Stat("%.2f".format(t.fuelL * price), "التكلفة")
+                        }
+                    }
+                }
+                if (instant != null) Text("الاستهلاك اللحظي: " + "%.1f".format(instant) + " لتر/100كم", color = Accent, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+                Text("الوقود تقديري من حساس معدل الوقود إن وُجد، وإلا من تدفق الهواء MAF، وقد يختلف عن الواقع. صحّحه بمقارنته مع سجل التعبئة.", color = Dim, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = { vm.exportTrips() }) { Text("📤 تصدير الرحلات CSV") }
+            }
+        }
+        items(trips) { t ->
+            val h = t.movingSec / 3600.0
+            Panel(Modifier.fillMaxWidth()) {
+                Text(stamp(t.start), fontWeight = FontWeight.Bold)
+                Text(
+                    "%.1f".format(t.km) + " كم • " + fmtDur(t.movingSec) + " • متوسط " + (if (h > 0) "%.0f".format(t.km / h) else "—") +
+                        " • أعلى " + "%.0f".format(t.maxKph) + " كم/س",
+                    fontSize = 13.sp
+                )
+                if (t.hasFuel && t.km > 0.2) {
+                    var line = "%.2f".format(t.fuelL) + " لتر • " + "%.1f".format(t.fuelL / t.km * 100) + " لتر/100كم"
+                    if (price != null) line += " • تكلفة تقديرية " + "%.2f".format(t.fuelL * price)
+                    Text(line, color = Dim, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+// =====================================================================
+//  وضع القيادة المبسّط
+// =====================================================================
+@Composable
+private fun BigStat(label: String, value: String, unit: String, color: Color, modifier: Modifier) {
+    Panel(modifier, Arrangement.Center) {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(label, color = Dim, fontSize = 15.sp)
+            Text(value, color = color, fontSize = 48.sp, fontWeight = FontWeight.ExtraBold)
+            Text(unit, color = Dim, fontSize = 14.sp)
+        }
+    }
+}
+
+@Composable
+fun DriveScreen(vm: AppVm) {
+    val live by vm.live.collectAsState()
+    val conn by vm.connected.collectAsState()
+    val tl by vm.tripLive.collectAsState()
+    val narrow = LocalConfiguration.current.screenWidthDp < 700
+    if (!conn) { Empty("اتصل بالسيارة أولاً من تبويب «الاتصال»"); return }
+    val spd = live["0D"]; val rpm = live["0C"]; val cool = live["05"]; val volt = live["42"]
+    val rate = FuelMath.rateLph(live)
+    val lp = if (rate != null && spd != null && spd > 5) rate / spd * 100 else null
+    val hot = cool != null && cool > 108
+    val lowV = volt != null && (volt < 11.8 || volt > 15.2)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(spd?.let { "%.0f".format(it) } ?: "—", fontSize = if (narrow) 110.sp else 170.sp, fontWeight = FontWeight.ExtraBold)
+            Text(" km/h", fontSize = 22.sp, color = Dim, modifier = Modifier.padding(bottom = 22.dp))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigStat("الدورات", rpm?.let { "%.0f".format(it) } ?: "—", "rpm", Accent, Modifier.weight(1f))
+            BigStat("الحرارة", cool?.let { "%.0f".format(it) } ?: "—", "°C", if (hot) Bad else Good, Modifier.weight(1f))
+            BigStat("البطارية", volt?.let { "%.1f".format(it) } ?: "—", "V", if (lowV) Bad else Good, Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigStat("الاستهلاك", lp?.let { "%.1f".format(it) } ?: "—", "لتر/100كم", Warn, Modifier.weight(1f))
+            BigStat("مسافة الرحلة", tl?.let { "%.1f".format(it.km) } ?: "0.0", "كم", Accent, Modifier.weight(1f))
+        }
+    }
+}
+
+// =====================================================================
+//  السرعة والاتصال التلقائي (الإعدادات)
+// =====================================================================
+@Composable
+fun SpeedConnPanel(vm: AppVm) {
+    val ctx = LocalContext.current
+    val s by vm.settings.collectAsState()
+    val live by vm.live.collectAsState()
+    var dlg by remember { mutableStateOf(false) }
+    if (dlg) {
+        var t by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { dlg = false },
+            title = { Text("معايرة السرعة") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("قد بسرعة ثابتة (فوق 20 كم/س)، واكتب ما يظهر الآن على عداد السيارة. السرعة الخام من السيارة: " + "%.0f".format(vm.rawSpeed) + " كم/س.", fontSize = 13.sp)
+                    OutlinedTextField(t, { t = it }, label = { Text("قراءة عداد السيارة") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val a = t.replace(',', '.').toDoubleOrNull()
+                    if (a != null) Toast.makeText(ctx, vm.calibrateSpeed(a), Toast.LENGTH_LONG).show()
+                    dlg = false
+                }) { Text("معايرة") }
+            },
+            dismissButton = { TextButton(onClick = { dlg = false }) { Text("إلغاء") } }
+        )
+    }
+    Panel(Modifier.fillMaxWidth()) {
+        Text("السرعة والاتصال", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text(
+            "السرعة في التطبيق الآن: " + (live["0D"]?.let { "%.0f".format(it) } ?: "—") + " كم/س • التصحيح الحالي: " +
+                (if (s.speedCal >= 0) "+" else "") + s.speedCal + "%",
+            fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp)
+        )
+        Text(
+            "عداد السيارة يقرأ عادة أعلى من السرعة الحقيقية بنحو 2 إلى 5% (لا يُسمح له نظامياً بأن يقرأ أقل). والسرعة القادمة من الـOBD أقرب للحقيقية، " +
+                "فيظهر لك التطبيق أقل من العداد. إن أردت أن يطابق التطبيق عداد سيارتك استخدم المعايرة. والتصحيح يؤثر أيضاً على المسافة المحسوبة.",
+            color = Dim, fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp)
+        )
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { vm.updateSettings { it.copy(speedCal = Math.round((it.speedCal - 0.5) * 10) / 10.0) } }) { Text("−0.5%") }
+            OutlinedButton(onClick = { vm.updateSettings { it.copy(speedCal = Math.round((it.speedCal + 0.5) * 10) / 10.0) } }) { Text("+0.5%") }
+            Button(onClick = { dlg = true }) { Text("معايرة بعداد السيارة") }
+            OutlinedButton(onClick = { vm.updateSettings { it.copy(speedCal = 0.0) } }) { Text("إلغاء التصحيح") }
+        }
+        SwitchRow("اتصال تلقائي بآخر جهاز فحص", "يتصل عند فتح التطبيق ويعيد المحاولة كل 30 ثانية. إن ضغطت «قطع الاتصال» يتوقف حتى تتصل يدوياً.", s.autoConnect) { on ->
+            vm.updateSettings { it.copy(autoConnect = on) }
         }
     }
 }
