@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AColor
@@ -647,7 +648,8 @@ class FloatingGaugesService : Service() {
                 n = Notification.Builder(this).setContentTitle("ROGUE X")
                     .setContentText("العدادات العائمة تعمل").setSmallIcon(android.R.drawable.ic_menu_compass).build()
             }
-            startForeground(1001, n)
+            if (Build.VERSION.SDK_INT >= 34) startForeground(1001, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            else startForeground(1001, n)
         } catch (_: Throwable) {}
     }
 
