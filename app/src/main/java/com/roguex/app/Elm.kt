@@ -151,3 +151,40 @@ class Elm(private val link: Link) {
         return if (txt.length >= 17) txt.takeLast(17) else null
     }
 }
+
+
+// ---------------------------------------------------------------------
+data class Monitor(val name: String, val supported: Boolean, val ready: Boolean)
+data class FreezeFrame(val code: String, val values: Map<String, Double>)
+
+/** جاهزية مونيتورات الانبعاثات (الوضع 01 PID 01) */
+suspend fun Elm.readiness(): List<Monitor>? {
+    val b = pid("01") ?: return null
+    if (b.size < 4) return null
+    val bB = b[1].u(); val bC = b[2].u(); val bD = b[3].u()
+    val out = mutableListOf<Monitor>()
+    val cont = listOf(Triple("الاحتراق الناقص", 0, 4), Triple("نظام الوقود", 1, 5), Triple("المكونات الشاملة", 2, 6))
+    for ((n, a, i) in cont) out += Monitor(n, (bB and (1 shl a)) != 0, (bB and (1 shl i)) == 0)
+    val names = listOf(
+        "المحول الحفاز", "المحول الحفاز المسخّن", "نظام تبخر الوقود EVAP", "الهواء الثانوي",
+        "غاز المكيف", "حساسات الأكسجين", "سخانات الأكسجين", "EGR / VVT"
+    )
+    for (i in 0 until 8) out += Monitor(names[i], (bC and (1 shl i)) != 0, (bD and (1 shl i)) == 0)
+    return out
+}
+
+/** لقطة العطل Freeze Frame (الوضع 02) */
+suspend fun Elm.freezeFrame(): FreezeFrame? {
+    val hit = lines("020200", 3000).firstOrNull { it.startsWith("420200") } ?: return null
+    val d = hit.substring(6)
+    if (d.length < 4 || d.substring(0, 4) == "0000") return null
+    val code = try { decodeDtc(d.substring(0, 4)) } catch (_: NumberFormatException) { return null }
+    val m = mutableMapOf<String, Double>()
+    for (id in listOf("04", "05", "06", "07", "0B", "0C", "0D", "0E", "0F", "10", "11")) {
+        val p = PIDS.firstOrNull { it.id == id } ?: continue
+        val r = lines("02${id}00", 2000).firstOrNull { it.startsWith("42${id}00") } ?: continue
+        val bytes = hexToBytes(r.substring(6)) ?: continue
+        p.calc(bytes)?.let { m[id] = it }
+    }
+    return FreezeFrame(code, m)
+}
