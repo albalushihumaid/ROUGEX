@@ -76,7 +76,9 @@ data class AppSettings(
     val aiModel: String = "claude-sonnet-5-5",
     val speedCal: Double = 0.0,
     val lastDevice: String = "",
-    val autoConnect: Boolean = true
+    val autoConnect: Boolean = true,
+    val audioRoute: Int = 0,
+    val ttsEngine: String = ""
 )
 
 class SettingsStore(ctx: Context) {
@@ -101,7 +103,9 @@ class SettingsStore(ctx: Context) {
             aiModel = sp.getString("aiModel", d.aiModel) ?: d.aiModel,
             speedCal = sp.getFloat("speedCal", 0f).toDouble(),
             lastDevice = sp.getString("lastDevice", "") ?: "",
-            autoConnect = sp.getBoolean("autoConnect", true)
+            autoConnect = sp.getBoolean("autoConnect", true),
+            audioRoute = sp.getInt("audioRoute", 0),
+            ttsEngine = sp.getString("ttsEngine", "") ?: ""
         )
     }
 
@@ -116,6 +120,7 @@ class SettingsStore(ctx: Context) {
             .putString("apiKey", s.apiKey).putString("aiModel", s.aiModel)
             .putFloat("speedCal", s.speedCal.toFloat()).putString("lastDevice", s.lastDevice)
             .putBoolean("autoConnect", s.autoConnect)
+            .putInt("audioRoute", s.audioRoute).putString("ttsEngine", s.ttsEngine)
             .apply()
     }
 }
@@ -378,16 +383,37 @@ class AlertCenter(private val ctx: Context) {
     private var arLocale: Locale = Locale("ar")
     private val last = ConcurrentHashMap<String, Long>()
     private val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    // استخدام مسار الوسائط (STREAM_MUSIC) لأنه الأكثر ضماناً في شاشات السيارات
-    private val mediaAttrs = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_MEDIA)
+    @Volatile var currentEngine = ""
+
+    /** مسار الصوت: 0 وسائط، 1 ملاحة، 2 منبّه، 3 إشعارات، 4 نظام. يختلف المسار الذي يسمعه السائق من شاشة لأخرى */
+    private fun usageFor(route: Int) = when (route) {
+        1 -> AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+        2 -> AudioAttributes.USAGE_ALARM
+        3 -> AudioAttributes.USAGE_NOTIFICATION
+        4 -> AudioAttributes.USAGE_ASSISTANCE_SONIFICATION
+        else -> AudioAttributes.USAGE_MEDIA
+    }
+
+    private fun streamFor(route: Int) = when (route) {
+        2 -> AudioManager.STREAM_ALARM
+        3 -> AudioManager.STREAM_NOTIFICATION
+        4 -> AudioManager.STREAM_SYSTEM
+        else -> AudioManager.STREAM_MUSIC
+    }
+
+    private fun mediaAttrs(): AudioAttributes = AudioAttributes.Builder()
+        .setUsage(usageFor(settings.audioRoute))
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
-    private val speechAttrs = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_MEDIA)
+
+    private fun speechAttrs(): AudioAttributes = AudioAttributes.Builder()
+        .setUsage(usageFor(settings.audioRoute))
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
 
-    init {
-        tts = TextToSpeech(ctx.applicationContext) { status ->
+    private fun createTts(engine: String) {
+        try { tts?.stop(); tts?.shutdown() } catch (_: Throwable) {}
+        ttsReady = false
+        arabicOk = false
+        val listener = TextToSpeech.OnInitListener { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.let { t ->
                     val cands = listOf(Locale("ar"), Locale("ar", "SA"), Locale("ar", "EG"), Locale("ar", "AE"))
@@ -397,12 +423,27 @@ class AlertCenter(private val ctx: Context) {
                             if (t.setLanguage(l) >= TextToSpeech.LANG_AVAILABLE) { arLocale = l; arabicOk = true; break }
                         }
                     }
-                    t.setAudioAttributes(speechAttrs)
+                    t.setAudioAttributes(speechAttrs())
                     ttsReady = true
                 }
             } else lastError = "محرك النطق لم يبدأ (الحالة $status)"
         }
+        tts = if (engine.isBlank()) TextToSpeech(ctx.applicationContext, listener)
+        else TextToSpeech(ctx.applicationContext, listener, engine)
     }
+
+    init { createTts("") }
+
+    /** تبديل محرك النطق (مفيد إذا كان المحرك الافتراضي في الشاشة بلا عربية) */
+    fun useEngine(pkg: String) {
+        if (pkg == currentEngine) return
+        currentEngine = pkg
+        createTts(pkg)
+    }
+
+    fun engines(): List<Pair<String, String>> = try {
+        tts?.engines?.map { it.label.toString() to it.name } ?: emptyList()
+    } catch (_: Throwable) { emptyList() }
 
     // ---- نغمات
     val startupSeq = listOf(523 to 140, 659 to 140, 784 to 140, 1047 to 320)
@@ -429,7 +470,7 @@ class AlertCenter(private val ctx: Context) {
         try {
             val minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
             track = AudioTrack.Builder()
-                .setAudioAttributes(mediaAttrs)
+                .setAudioAttributes(mediaAttrs())
                 .setAudioFormat(
                     AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()
@@ -456,7 +497,7 @@ class AlertCenter(private val ctx: Context) {
 
     fun beepFallback(level: Int) {
         try {
-            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 100)
+            val tg = ToneGenerator(streamFor(settings.audioRoute), 100)
             val n = if (level == 2) 3 else if (level == 1) 2 else 1
             for (i in 0 until n) { tg.startTone(ToneGenerator.TONE_PROP_BEEP, 220); Thread.sleep(340) }
             tg.release()
@@ -480,7 +521,7 @@ class AlertCenter(private val ctx: Context) {
         if (!ttsReady || !arabicOk) return false
         return try {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(speechAttrs).build()
+                .setAudioAttributes(speechAttrs()).build()
             am.requestAudioFocus(req)
             t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
@@ -488,6 +529,7 @@ class AlertCenter(private val ctx: Context) {
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) { am.abandonAudioFocusRequest(req) }
             })
+            t.setAudioAttributes(speechAttrs())
             val p = android.os.Bundle()
             p.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
             t.speak(text, TextToSpeech.QUEUE_ADD, p, "rx" + System.nanoTime()) == TextToSpeech.SUCCESS
@@ -561,11 +603,16 @@ class AlertCenter(private val ctx: Context) {
     fun diagnose(): String {
         val sb = StringBuilder()
         try {
-            val mx = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-            sb.append("مستوى صوت الوسائط: $cur من $mx\n")
-            if (cur == 0) sb.append("⚠ صوت الوسائط صفر! ارفعه بأزرار الشريط السفلي.\n")
+            val names = listOf("وسائط", "ملاحة", "منبّه", "إشعارات", "نظام")
+            val route = settings.audioRoute.coerceIn(0, 4)
+            val st = streamFor(route)
+            val mx = am.getStreamMaxVolume(st)
+            val cur = am.getStreamVolume(st)
+            sb.append("مسار الصوت الحالي: ${names[route]}\n")
+            sb.append("مستوى صوته: $cur من $mx\n")
+            if (cur == 0) sb.append("⚠ مستوى هذا المسار صفر! ارفعه من إعدادات الشاشة أو بدّل المسار.\n")
         } catch (_: Throwable) {}
+        sb.append("محرك النطق الافتراضي: ${try { tts?.defaultEngine ?: "؟" } catch (_: Throwable) { "؟" }}، المستخدم: ${if (currentEngine.isBlank()) "الافتراضي" else currentEngine}\n")
         sb.append("محرك النطق: ").append(if (ttsReady) "جاهز" else "غير جاهز").append("\n")
         sb.append("اللغة العربية: ").append(if (arabicOk) "متوفرة" else "غير متوفرة").append("\n")
         try {
