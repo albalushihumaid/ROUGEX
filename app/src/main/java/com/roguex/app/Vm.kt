@@ -7,6 +7,9 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.net.Uri
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -67,11 +70,164 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     val soundLog = MutableStateFlow("")
     val cloud = MutableStateFlow<CloudInfo?>(null)
     val cloudBusy = MutableStateFlow(false)
+    val expenseStore = ExpenseStore(ctx)
+    val expenses = MutableStateFlow(expenseStore.load())
+    val tripStore = TripStore(ctx)
+    val trips = MutableStateFlow(tripStore.load())
+    val tripLive = MutableStateFlow<TripLive?>(null)
+    val readiness = MutableStateFlow<List<Monitor>?>(null)
+    val freeze = MutableStateFlow<FreezeFrame?>(null)
+    val recording = MutableStateFlow(false)
+    val recRows = MutableStateFlow(0)
+    val exportMsg = MutableStateFlow("")
+    @Volatile var rawSpeed = 0.0
+    @Volatile private var rec: StringBuilder? = null
+    @Volatile private var recIds: List<PidDef> = emptyList()
+    private val recFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+    private var tripStart = 0L
+    private var tripKm = 0.0
+    private var tripMoving = 0L
+    private var tripMax = 0.0
+    private var tripFuel = 0.0
+    private var tripHasFuel = false
+    private var lastTripT = 0L
+    private var stoppedSince = 0L
     private var welcomed = false
 
     init {
         alerts.settings = settings.value
         alerts.startup()
+        // اتصال تلقائي بآخر جهاز فحص، مع إعادة المحاولة كل 30 ثانية ما دام غير متصل
+        viewModelScope.launch {
+            delay(2500)
+            while (true) {
+                autoConnect()
+                delay(30_000)
+            }
+        }
+    }
+
+    @Volatile private var userDisconnected = false
+
+    fun manualConnect(d: BluetoothDevice) { userDisconnected = false; connect(d) }
+    fun userDisconnect() { userDisconnected = true; disconnect() }
+
+    fun autoConnect() {
+        val s = settings.value
+        if (!s.autoConnect || userDisconnected || s.lastDevice.isBlank() || connected.value || busy.value) return
+        try {
+            val ad = BluetoothAdapter.getDefaultAdapter() ?: return
+            if (!ad.isEnabled) return
+            connect(ad.getRemoteDevice(s.lastDevice))
+        } catch (_: Throwable) {}
+    }
+
+    // ---- معايرة السرعة
+    fun calibrateSpeed(actual: Double): String {
+        val raw = rawSpeed
+        if (raw < 20) return "قد السيارة بسرعة ثابتة فوق 20 كم/س ثم أعد المحاولة"
+        val pct = (((actual / raw) - 1.0) * 100.0).coerceIn(-10.0, 15.0)
+        val r = Math.round(pct * 10) / 10.0
+        updateSettings { it.copy(speedCal = r) }
+        return "تمت المعايرة: " + (if (r >= 0) "+" else "") + r + "%"
+    }
+
+    // ---- المصاريف
+    fun addExpense(e: Expense) { val l = listOf(e) + expenses.value; expenseStore.save(l); expenses.value = l }
+    fun deleteExpense(id: Long) { val l = expenses.value.filter { it.id != id }; expenseStore.save(l); expenses.value = l }
+
+    // ---- التصدير
+    private fun exportText(name: String, text: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val p = Exporter.save(ctx, name, text)
+            exportMsg.value = if (p != null) "تم الحفظ في: $p" else "تعذر حفظ الملف"
+        }
+    }
+
+    private fun stamp(): String = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+
+    fun exportExpenses() {
+        val sb = StringBuilder("date,type,odometer_km,cost,liters,note\n")
+        expenses.value.forEach {
+            sb.append(recFmt.format(Date(it.time))).append(',').append(it.type).append(',').append(it.odo).append(',')
+                .append(it.cost).append(',').append(it.liters).append(',').append(it.note.replace(',', ' ')).append('\n')
+        }
+        exportText("rogue_expenses_${stamp()}.csv", sb.toString())
+    }
+
+    fun exportTrips() {
+        val sb = StringBuilder("start,end,km,moving_min,avg_kmh,max_kmh,fuel_l,l_per_100km\n")
+        trips.value.forEach {
+            val h = it.movingSec / 3600.0
+            val avg = if (h > 0) it.km / h else 0.0
+            val lp = if (it.hasFuel && it.km > 0) it.fuelL / it.km * 100 else 0.0
+            sb.append(recFmt.format(Date(it.start))).append(',').append(recFmt.format(Date(it.end))).append(',')
+                .append("%.2f".format(it.km)).append(',').append(it.movingSec / 60).append(',')
+                .append("%.1f".format(avg)).append(',').append("%.0f".format(it.maxKph)).append(',')
+                .append("%.2f".format(it.fuelL)).append(',').append("%.1f".format(lp)).append('\n')
+        }
+        exportText("rogue_trips_${stamp()}.csv", sb.toString())
+    }
+
+    fun startRecording() {
+        val ids = PIDS.filter { it.id in supported.value }
+        if (ids.isEmpty()) { exportMsg.value = "لا توجد حساسات مدعومة للتسجيل"; return }
+        recIds = ids
+        rec = StringBuilder("time," + ids.joinToString(",") { it.name.replace(',', ' ') + " (" + it.unit + ")" } + "\n")
+        recRows.value = 0
+        recording.value = true
+    }
+
+    fun stopRecording() {
+        val text = rec?.toString()
+        rec = null
+        recording.value = false
+        if (text != null && recRows.value > 0) exportText("rogue_readings_${stamp()}.csv", text)
+    }
+
+    private fun recordRow(now: Long) {
+        val sb = rec ?: return
+        if (recRows.value >= 20000) { stopRecording(); return }
+        val l = live.value
+        sb.append(recFmt.format(Date(now)))
+        for (p in recIds) {
+            sb.append(',')
+            l[p.id]?.let { sb.append("%.2f".format(it)) }
+        }
+        sb.append('\n')
+        recRows.value = recRows.value + 1
+    }
+
+    // ---- الرحلات
+    private fun updateTrip(now: Long) {
+        val l = live.value
+        val spd = l["0D"] ?: return
+        val dt = if (lastTripT == 0L) 0L else now - lastTripT
+        lastTripT = now
+        if (tripStart == 0L) {
+            if (spd > 5) {
+                tripStart = now; tripKm = 0.0; tripMoving = 0L; tripMax = spd
+                tripFuel = 0.0; tripHasFuel = false; stoppedSince = 0L
+            } else return
+        }
+        val step = if (dt in 1..10_000) dt else 0L
+        tripKm += spd * (step / 3_600_000.0)
+        if (spd > 3) { tripMoving += step; stoppedSince = 0L } else if (stoppedSince == 0L) stoppedSince = now
+        if (spd > tripMax) tripMax = spd
+        FuelMath.rateLph(l)?.let { tripFuel += it * (step / 3_600_000.0); tripHasFuel = true }
+        tripLive.value = TripLive(tripStart, tripKm, tripMoving / 1000, tripMax, tripFuel, tripHasFuel)
+        if (stoppedSince != 0L && now - stoppedSince > 180_000) endTrip(now)
+    }
+
+    private fun endTrip(now: Long) {
+        if (tripStart == 0L) return
+        if (tripKm >= 0.3) {
+            tripStore.add(TripRec(tripStart, now, tripKm, tripMoving / 1000, tripMax, tripFuel, tripHasFuel))
+            trips.value = tripStore.load()
+        }
+        tripStart = 0L
+        lastTripT = 0L
+        tripLive.value = null
     }
 
     fun updateSettings(f: (AppSettings) -> AppSettings) {
@@ -238,6 +394,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------- connection
     fun disconnect() {
+        endTrip(System.currentTimeMillis())
         poll?.cancel(); poll = null
         link?.close(); link = null; elm = null
         welcomed = false
@@ -286,6 +443,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             } catch (_: Throwable) {}
             connected.value = true
             deviceName.value = name
+            updateSettings { it.copy(lastDevice = device.address) }
             status.value = "متصل ✔ $name"
             busy.value = false
             startPoll(e)
@@ -319,7 +477,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                         if (errs > 6) { status.value = "انقطع الاتصال بالجهاز"; alerts.connectionLost(); disconnect(); return@launch }
                         continue
                     } else errs = 0
-                    val v = b?.let { p.calc(it) } ?: continue
+                    val v0 = b?.let { p.calc(it) } ?: continue
+                    val v = if (p.id == "0D") { rawSpeed = v0; v0 * (1.0 + settings.value.speedCal / 100.0) } else v0
                     live.value = live.value + (p.id to v)
                     LiveBus.live.value = live.value
                     val old = hist.value[p.id] ?: emptyList()
@@ -345,6 +504,9 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 alerts.check(live.value)
+                val nowMs = System.currentTimeMillis()
+                updateTrip(nowMs)
+                recordRow(nowMs)
                 cycle++
                 delay(40)
             }
@@ -362,6 +524,10 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                     pending.value = e.dtcs("07")
                     permanent.value = e.dtcs("0A")
                     mil.value = e.mil()
+                    readiness.value = try { e.readiness() } catch (c: CancellationException) { throw c } catch (_: Throwable) { null }
+                    freeze.value = if (stored.value.isNotEmpty()) {
+                        try { e.freezeFrame() } catch (c: CancellationException) { throw c } catch (_: Throwable) { null }
+                    } else null
                 }
                 scanned.value = true
                 logNew()
