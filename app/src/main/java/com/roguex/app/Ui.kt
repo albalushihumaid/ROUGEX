@@ -197,7 +197,7 @@ fun RogueApp(vm: AppVm) {
                             Box(Modifier.weight(1f).fillMaxHeight().padding(10.dp)) { content() }
                         }
                     }
-                    if (st.appsBar && !compact) AppsBar(vm) { tab = 10 }
+                    if (st.appsBar) AppsBar(vm, compact) { tab = 10 }
                 }
             }
         }
