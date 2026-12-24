@@ -96,6 +96,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     init {
         alerts.settings = settings.value
+        if (settings.value.ttsEngine.isNotBlank()) alerts.useEngine(settings.value.ttsEngine)
         alerts.startup()
         // اتصال تلقائي بآخر جهاز فحص، مع إعادة المحاولة كل 30 ثانية ما دام غير متصل
         viewModelScope.launch {
@@ -108,6 +109,13 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     }
 
     @Volatile private var userDisconnected = false
+
+    fun setAudioRoute(i: Int) = updateSettings { it.copy(audioRoute = i) }
+
+    fun setTtsEngine(pkg: String) {
+        updateSettings { it.copy(ttsEngine = pkg) }
+        alerts.useEngine(pkg)
+    }
 
     fun manualConnect(d: BluetoothDevice) { userDisconnected = false; connect(d) }
     fun userDisconnect() { userDisconnected = true; disconnect() }
