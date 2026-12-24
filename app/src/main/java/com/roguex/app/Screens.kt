@@ -572,15 +572,27 @@ fun volume(ctx: Context, dir: Int) {
 }
 
 @Composable
-private fun BarBtn(text: String, onClick: () -> Unit) {
+private fun BarBtn(text: String, compact: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.size(60.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF10213F)).clickable { onClick() },
+        Modifier.size(if (compact) 46.dp else 60.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF10213F)).clickable { onClick() },
         contentAlignment = Alignment.Center
-    ) { Text(text, fontSize = 28.sp) }
+    ) { Text(text, fontSize = if (compact) 22.sp else 28.sp) }
 }
 
 @Composable
-fun AppsBar(vm: AppVm, onMore: () -> Unit) {
+private fun PinnedApp(a: AppInfo, compact: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier.clip(RoundedCornerShape(10.dp)).clickable { onClick() }.padding(horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (a.icon != null) Image(a.icon, null, Modifier.size(if (compact) 40.dp else 52.dp)) else Text("📱", fontSize = 32.sp)
+        Text(a.label, fontSize = if (compact) 10.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.width(if (compact) 64.dp else 84.dp), textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+fun AppsBar(vm: AppVm, compact: Boolean = false, onMore: () -> Unit) {
     val ctx = LocalContext.current
     val s by vm.settings.collectAsState()
     val apps by produceState(emptyList<AppInfo>()) { value = withContext(Dispatchers.IO) { loadApps(ctx) } }
@@ -597,31 +609,26 @@ fun AppsBar(vm: AppVm, onMore: () -> Unit) {
     val pinned = s.pinned.mapNotNull { p -> apps.firstOrNull { it.pkg == p } }
     Row(
         Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color(0xFF0D1E3D), Color(0xFF060F20))))
+            .let { if (compact) it.horizontalScroll(rememberScrollState()) else it }
             .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
     ) {
-        BarBtn("⏮") { mediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
-        Spacer(Modifier.width(6.dp))
-        BarBtn("⏯") { mediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
-        Spacer(Modifier.width(6.dp))
-        BarBtn("⏭") { mediaKey(ctx, KeyEvent.KEYCODE_MEDIA_NEXT) }
-        Spacer(Modifier.width(14.dp))
-        BarBtn("🔉") { volume(ctx, AudioManager.ADJUST_LOWER) }
-        Spacer(Modifier.width(6.dp))
-        BarBtn("🔊") { volume(ctx, AudioManager.ADJUST_RAISE) }
-        Spacer(Modifier.width(14.dp))
-        LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            items(pinned) { a ->
-                Column(
-                    Modifier.clip(RoundedCornerShape(10.dp)).clickable { launchApp(ctx, a.pkg) }.padding(horizontal = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    if (a.icon != null) Image(a.icon, null, Modifier.size(52.dp)) else Text("📱", fontSize = 36.sp)
-                    Text(a.label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(84.dp), textAlign = TextAlign.Center)
-                }
+        BarBtn("⏮", compact) { mediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PREVIOUS) }
+        BarBtn("⏯", compact) { mediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) }
+        BarBtn("⏭", compact) { mediaKey(ctx, KeyEvent.KEYCODE_MEDIA_NEXT) }
+        BarBtn("🔉", compact) { volume(ctx, AudioManager.ADJUST_LOWER) }
+        BarBtn("🔊", compact) { volume(ctx, AudioManager.ADJUST_RAISE) }
+        if (compact) {
+            pinned.forEach { a -> PinnedApp(a, true) { launchApp(ctx, a.pkg) } }
+            BarBtn("⋯", true) { onMore() }
+        } else {
+            Spacer(Modifier.width(6.dp))
+            LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                items(pinned) { a -> PinnedApp(a, false) { launchApp(ctx, a.pkg) } }
             }
+            BarBtn("⋯", false) { onMore() }
         }
-        BarBtn("⋯") { onMore() }
     }
 }
 
@@ -821,8 +828,13 @@ fun openUrl(ctx: Context, url: String) {
 fun SoundDiagPanel(vm: AppVm) {
     val ctx = LocalContext.current
     val log by vm.soundLog.collectAsState()
+    val st by vm.settings.collectAsState()
+    var engines by remember { mutableStateOf(vm.alerts.engines()) }
     Panel(Modifier.fillMaxWidth()) {
         Text("🔊 تشخيص الصوت", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Text("مسار الصوت: شاشات السيارات توجّه الأصوات لقنوات مختلفة. إن لم تسمع شيئاً جرّب مساراً آخر ثم اضغط أزرار الاختبار.", color = Dim, fontSize = 12.sp)
+        Chips(listOf("وسائط", "ملاحة", "منبّه", "إشعارات", "نظام"), st.audioRoute) { vm.setAudioRoute(it) }
+        Spacer(Modifier.height(6.dp))
         Text("اضغط كل زر واستمع. الزر الذي تسمعه يخبرنا أي طريقة تعمل في شاشتك، وأرسل لي النتيجة.", color = Dim, fontSize = 12.sp)
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { vm.soundTest(0) }) { Text("1) نغمة") }
@@ -835,7 +847,27 @@ fun SoundDiagPanel(vm: AppVm) {
             OutlinedButton(onClick = { volume(ctx, AudioManager.ADJUST_RAISE) }) { Text("🔊 رفع الصوت") }
             OutlinedButton(onClick = { openTtsSettings(ctx) }) { Text("⚙ إعدادات النطق / تثبيت العربية") }
         }
+        Text("محرك النطق (إن كان الافتراضي بلا عربية جرّب محركاً آخر أو ثبّت Google TTS):", color = Dim, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { engines = vm.alerts.engines() }) { Text("🔄 المحركات المثبتة") }
+            OutlinedButton(onClick = { installGoogleTts(ctx) }) { Text("⬇ تثبيت Google TTS") }
+        }
+        if (engines.isEmpty()) Text("لا توجد محركات ظاهرة بعد. اضغط تحديث.", color = Warn, fontSize = 12.sp)
+        engines.forEach { (label, pkg) ->
+            Text(
+                (if (st.ttsEngine == pkg) "✅ " else "○ ") + label + " ($pkg)", fontSize = 13.sp,
+                modifier = Modifier.fillMaxWidth().clickable { vm.setTtsEngine(pkg) }.padding(vertical = 6.dp)
+            )
+        }
         if (log.isNotBlank()) Text(log, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+fun installGoogleTts(ctx: Context) {
+    try {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.tts")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Throwable) {
+        openUrl(ctx, "https://play.google.com/store/apps/details?id=com.google.android.tts")
     }
 }
 
