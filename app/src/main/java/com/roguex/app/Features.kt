@@ -450,6 +450,14 @@ class AlertCenter(private val ctx: Context) {
     val infoSeq = listOf(880 to 160)
     val warnSeq = listOf(740 to 170, 0 to 40, 988 to 240)
     val dangerSeq = listOf(1000 to 130, 0 to 60, 1000 to 130, 0 to 60, 1000 to 130, 0 to 60, 1000 to 320)
+    // نغمات مميزة لكل نوع تنبيه، ليعرف السائق نوعه من الصوت حتى بدون نطق
+    private val voltSeq = listOf(500 to 140, 0 to 50, 800 to 140, 0 to 50, 500 to 140, 0 to 50, 800 to 220)
+    private val fuelSeq = listOf(988 to 170, 784 to 170, 587 to 280)
+    private val speedSeq = listOf(1200 to 90, 0 to 70, 1200 to 90)
+    private val faultSeq = listOf(988 to 200, 0 to 40, 659 to 340)
+    private val lostSeq = listOf(440 to 220, 0 to 60, 330 to 440)
+    private val oilSeq = listOf(660 to 150, 0 to 50, 660 to 150, 0 to 50, 880 to 260)
+
     private fun seqFor(level: Int) = when (level) { 2 -> dangerSeq; 1 -> warnSeq; else -> infoSeq }
 
     fun tone(seq: List<Pair<Int, Int>>, gain: Double = 0.8): Boolean {
@@ -506,8 +514,8 @@ class AlertCenter(private val ctx: Context) {
         }
     }
 
-    private fun playLevel(level: Int) {
-        if (!tone(seqFor(level))) beepFallback(level)
+    private fun playLevel(level: Int, pattern: List<Pair<Int, Int>>? = null) {
+        if (!tone(pattern ?: seqFor(level))) beepFallback(level)
     }
 
     fun startup() {
@@ -540,7 +548,7 @@ class AlertCenter(private val ctx: Context) {
     }
 
     /** تنبيه: شريط مرئي + نغمة + جملة. level: 0 معلومة، 1 تحذير، 2 خطر */
-    fun say(key: String, text: String, level: Int, cooldownMs: Long = 60_000, force: Boolean = false) {
+    fun say(key: String, text: String, level: Int, cooldownMs: Long = 60_000, force: Boolean = false, pattern: List<Pair<Int, Int>>? = null) {
         val s = settings
         val now = System.currentTimeMillis()
         if (!force) {
@@ -551,7 +559,7 @@ class AlertCenter(private val ctx: Context) {
         banner.value = Banner(text, level, System.nanoTime())
         if (!s.soundOn) return
         thread {
-            playLevel(level)
+            playLevel(level, pattern)
             if (s.voiceOn) speak(text)
         }
     }
@@ -573,10 +581,10 @@ class AlertCenter(private val ctx: Context) {
 
     fun newFault(code: String, title: String) {
         val spaced = code.toCharArray().joinToString(" ")
-        say("dtc$code", "تم اكتشاف عطل جديد، الرمز $spaced. $title", 1, 3_600_000)
+        say("dtc$code", "تم اكتشاف عطل جديد، الرمز $spaced. $title", 1, 3_600_000, pattern = faultSeq)
     }
 
-    fun connectionLost() = say("lost", "انقطع الاتصال بجهاز الفحص", 1, 30_000)
+    fun connectionLost() = say("lost", "انقطع الاتصال بجهاز الفحص", 1, 30_000, pattern = lostSeq)
 
     /** يُستدعى مع كل دورة قراءة */
     fun check(live: Map<String, Double>) {
@@ -588,15 +596,15 @@ class AlertCenter(private val ctx: Context) {
             else if (cool > 108) say("cool1", "تنبيه، حرارة المحرك مرتفعة", 1, 120_000)
         }
         if (volt != null && rpm != null && rpm > 500) {
-            if (volt < 12.2) say("volt2", "خطر، الشحن ضعيف جداً", 2, 90_000)
-            else if (volt < 13.0) say("volt1", "تنبيه، شحن البطارية ضعيف", 1, 180_000)
-            else if (volt > 15.2) say("volt3", "تنبيه، جهد الشحن مرتفع", 1, 180_000)
+            if (volt < 12.2) say("volt2", "خطر، الشحن ضعيف جداً", 2, 90_000, pattern = voltSeq)
+            else if (volt < 13.0) say("volt1", "تنبيه، شحن البطارية ضعيف", 1, 180_000, pattern = voltSeq)
+            else if (volt > 15.2) say("volt3", "تنبيه، جهد الشحن مرتفع", 1, 180_000, pattern = voltSeq)
         }
-        if (oil != null && oil > 125) say("oil1", "تنبيه، حرارة زيت المحرك مرتفعة", 1, 120_000)
+        if (oil != null && oil > 125) say("oil1", "تنبيه، حرارة زيت المحرك مرتفعة", 1, 120_000, pattern = oilSeq)
         if (s.speedLimit > 0 && spd != null && spd > s.speedLimit)
-            say("spd", "تنبيه، تجاوزت السرعة المحددة", 1, 60_000)
+            say("spd", "تنبيه، تجاوزت السرعة المحددة", 1, 60_000, pattern = speedSeq)
         if (s.fuelAlert && fuel != null && fuel < 12)
-            say("fuel", "تنبيه، مستوى الوقود منخفض", 1, 600_000)
+            say("fuel", "تنبيه، مستوى الوقود منخفض", 1, 600_000, pattern = fuelSeq)
     }
 
     // ---- تشخيص الصوت
