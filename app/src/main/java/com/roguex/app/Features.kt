@@ -789,6 +789,7 @@ class FloatingGaugesService : Service() {
             return t
         }
         val a = tv(); val b = tv(); val c = tv(); val d = tv()
+        b.textSize = 30f
         tRpm = a; tSpd = b; tTemp = c; tVolt = d
         layout.addView(a); layout.addView(b); layout.addView(c); layout.addView(d)
 
