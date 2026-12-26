@@ -165,7 +165,16 @@ fun RogueApp(vm: AppVm) {
                 LaunchedEffect(pendingDoc) { if (pendingDoc != null) tab = 9 }
                 LaunchedEffect(Unit) { if (st.overlayOn && Overlay.canDraw(ctx)) Overlay.start(ctx) }
                 AiDialogHost(vm)
-                if (tab == 1 && driveFull) {
+                val cfgNow = LocalConfiguration.current
+                val tile = cfgNow.screenHeightDp < 300 && cfgNow.screenWidthDp < 900
+                if (tile) {
+                    // نافذة صغيرة (مربع في الواجهة أو نصف شاشة): عرض مدمج فقط
+                    Box(
+                        Modifier.fillMaxSize()
+                            .background(Brush.verticalGradient(listOf(Color(0xFF040913), Color(0xFF0A1B3A))))
+                            .padding(6.dp)
+                    ) { DriveTile(vm) }
+                } else if (tab == 1 && driveFull) {
                     Column(
                         Modifier.fillMaxSize()
                             .background(Brush.verticalGradient(listOf(Color(0xFF040913), Color(0xFF0A1B3A))))
