@@ -149,6 +149,7 @@ fun RogueApp(vm: AppVm) {
             Surface(Modifier.fillMaxSize(), color = Bg, contentColor = Color.White) {
                 val ctx = LocalContext.current
                 var tab by remember { mutableIntStateOf(12) }
+                var driveFull by remember { mutableStateOf(false) }
                 val connected by vm.connected.collectAsState()
                 val pendingDoc by vm.pendingOpen.collectAsState()
                 val st by vm.settings.collectAsState()
@@ -160,11 +161,19 @@ fun RogueApp(vm: AppVm) {
                         vm.exportMsg.value = ""
                     }
                 }
-                LaunchedEffect(connected) { if (connected) tab = 0 }
+                LaunchedEffect(connected) { if (connected && tab == 12) tab = 0 }
                 LaunchedEffect(pendingDoc) { if (pendingDoc != null) tab = 9 }
                 LaunchedEffect(Unit) { if (st.overlayOn && Overlay.canDraw(ctx)) Overlay.start(ctx) }
                 AiDialogHost(vm)
-                Column(
+                if (tab == 1 && driveFull) {
+                    Column(
+                        Modifier.fillMaxSize()
+                            .background(Brush.verticalGradient(listOf(Color(0xFF040913), Color(0xFF0A1B3A))))
+                    ) {
+                        AlertBanner(vm.alerts)
+                        Box(Modifier.weight(1f).fillMaxWidth().padding(8.dp)) { DriveScreen(vm, true) { driveFull = false } }
+                    }
+                } else Column(
                     Modifier.fillMaxSize()
                         .background(Brush.verticalGradient(listOf(Color(0xFF040913), Color(0xFF0A1B3A))))
                 ) {
@@ -173,7 +182,7 @@ fun RogueApp(vm: AppVm) {
                     val content: @Composable () -> Unit = {
                         when (tab) {
                             0 -> Dashboard(vm)
-                            1 -> DriveScreen(vm)
+                            1 -> DriveScreen(vm, false) { driveFull = true }
                             2 -> TripsScreen(vm)
                             3 -> ExpensesScreen(vm)
                             4 -> EngineScreen(vm)
