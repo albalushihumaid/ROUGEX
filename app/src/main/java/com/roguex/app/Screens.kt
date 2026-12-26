@@ -1186,17 +1186,47 @@ private fun BigStat(label: String, value: String, unit: String, color: Color, mo
     }
 }
 
+fun Context.findActivity(): android.app.Activity? {
+    var c: Context = this
+    while (c is android.content.ContextWrapper) {
+        if (c is android.app.Activity) return c
+        c = c.baseContext
+    }
+    return null
+}
+
+/** يفتح الخريطة في النافذة المجاورة، وهذا لا يعمل إلا إذا كان التطبيق نفسه في وضع الشاشة المقسومة */
 fun openMapsSplit(ctx: Context) {
     try {
+        val act = ctx.findActivity()
+        if (act == null || !act.isInMultiWindowMode) {
+            Toast.makeText(
+                ctx,
+                "التطبيق ليس في نافذة مقسومة. افتحه في نافذة مقسومة من نظام الشاشة أولاً، أو استخدم زر «خريطة + عدادات عائمة»",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
         val i = ctx.packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
         if (i == null) {
             Toast.makeText(ctx, "خرائط Google غير مثبتة", Toast.LENGTH_SHORT).show()
             return
         }
-        // يفتح الخريطة في النافذة المجاورة إذا كان التطبيق في وضع الشاشة المقسومة
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
         ctx.startActivity(i)
     } catch (_: Throwable) {}
+}
+
+/** الحل الأضمن: تشغيل العدادات العائمة ثم فتح خرائط Google، فتظهر العدادات فوق الخريطة */
+fun mapsWithOverlay(ctx: Context, vm: AppVm) {
+    if (!Overlay.canDraw(ctx)) {
+        Toast.makeText(ctx, "امنح إذن «الظهور فوق التطبيقات» ثم اضغط الزر مرة ثانية", Toast.LENGTH_LONG).show()
+        try { ctx.startActivity(Overlay.permissionIntent(ctx).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Throwable) {}
+        return
+    }
+    vm.updateSettings { it.copy(overlayOn = true) }
+    Overlay.start(ctx)
+    launchApp(ctx, "com.google.android.apps.maps")
 }
 
 @Composable
@@ -1230,7 +1260,8 @@ fun DriveScreen(vm: AppVm, full: Boolean = false, onToggleFull: () -> Unit = {})
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { mapsWithOverlay(ctx, vm) }) { Text("🗺 خريطة + عدادات عائمة") }
             OutlinedButton(onClick = { openMapsSplit(ctx) }) { Text("🗺 الخريطة بجانبي") }
             OutlinedButton(onClick = onToggleFull) { Text(if (full) "⛶ تصغير" else "⛶ ملء الشاشة") }
         }
@@ -1254,7 +1285,7 @@ fun DriveScreen(vm: AppVm, full: Boolean = false, onToggleFull: () -> Unit = {})
             if (conn) BigStat("الاستهلاك", lp?.let { "%.1f".format(it) } ?: "—", "لتر/100كم", Warn, Modifier.weight(1f))
             BigStat("مسافة الرحلة", tl?.let { "%.1f".format(it.km) } ?: "0.0", "كم", Accent, Modifier.weight(1f))
         }
-        Text("للعرض مع الخريطة: استخدم زر تقسيم الشاشة في شاشتك واختر هذا التطبيق وخرائط Google.", color = Dim, fontSize = 11.sp)
+        Text("للعرض مع الخريطة: «خريطة + عدادات عائمة» تفتح الخريطة وتبقي القراءات فوقها. أو شغّل التطبيق في نافذة صغيرة (تقسيم الشاشة أو مربع الواجهة) فيتحول تلقائياً لعرض مدمج.", color = Dim, fontSize = 11.sp)
     }
 }
 
@@ -1343,5 +1374,54 @@ fun GpsSection(vm: AppVm) {
             color = if (g != null) Good else Warn, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp)
         )
         Button(onClick = { vm.calibrateWithGps() }) { Text("معايرة السرعة على GPS (الحقيقية)") }
+    }
+}
+
+
+// =====================================================================
+//  عرض النافذة الصغيرة (مربع في الواجهة الرئيسية أو نصف شاشة)
+// =====================================================================
+@Composable
+private fun TileStat(icon: String, value: String, color: Color) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(icon, fontSize = 14.sp)
+        Text(value, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = color)
+    }
+}
+
+@Composable
+fun DriveTile(vm: AppVm) {
+    val live by vm.live.collectAsState()
+    val conn by vm.connected.collectAsState()
+    val gSpeed by vm.gps.speedKmh.collectAsState()
+    val tl by vm.tripLive.collectAsState()
+    val obd = live["0D"]
+    val spd: Double? = obd ?: gSpeed
+    val rpm = live["0C"]; val cool = live["05"]; val volt = live["42"]
+    val hot = cool != null && cool > 108
+    val lowV = volt != null && (volt < 11.8 || volt > 15.2)
+    val rate = FuelMath.rateLph(live)
+    val lp = if (rate != null && spd != null && spd > 5) rate / spd * 100 else null
+    Row(
+        Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp))
+            .background(if (hot) Color(0x33FF5252) else Color.Transparent),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceEvenly
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(spd?.let { "%.0f".format(it) } ?: "—", fontSize = 64.sp, fontWeight = FontWeight.ExtraBold)
+            Text("km/h" + (if (obd == null && gSpeed != null) " • GPS" else ""), color = Dim, fontSize = 12.sp)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                TileStat("⚙️", if (conn) (rpm?.let { "%.0f".format(it) } ?: "—") else "—", Accent)
+                TileStat("🌡️", if (conn) (cool?.let { "%.0f°".format(it) } ?: "—") else "—", if (hot) Bad else Good)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                TileStat("🔋", if (conn) (volt?.let { "%.1f".format(it) } ?: "—") else "—", if (lowV) Bad else Good)
+                if (lp != null) TileStat("⛽", "%.1f".format(lp), Warn)
+                else TileStat("📏", tl?.let { "%.1f".format(it.km) } ?: "0.0", Accent)
+            }
+        }
     }
 }
