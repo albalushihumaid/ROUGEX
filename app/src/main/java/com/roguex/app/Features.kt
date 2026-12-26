@@ -1,5 +1,6 @@
 package com.roguex.app
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.Service
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -15,6 +17,9 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.pdf.PdfRenderer
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -23,7 +28,10 @@ import android.media.AudioTrack
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
@@ -37,6 +45,7 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,7 +87,8 @@ data class AppSettings(
     val lastDevice: String = "",
     val autoConnect: Boolean = true,
     val audioRoute: Int = 0,
-    val ttsEngine: String = ""
+    val ttsEngine: String = "",
+    val gpsOn: Boolean = false
 )
 
 class SettingsStore(ctx: Context) {
@@ -105,7 +115,8 @@ class SettingsStore(ctx: Context) {
             lastDevice = sp.getString("lastDevice", "") ?: "",
             autoConnect = sp.getBoolean("autoConnect", true),
             audioRoute = sp.getInt("audioRoute", 0),
-            ttsEngine = sp.getString("ttsEngine", "") ?: ""
+            ttsEngine = sp.getString("ttsEngine", "") ?: "",
+            gpsOn = sp.getBoolean("gpsOn", false)
         )
     }
 
@@ -121,6 +132,7 @@ class SettingsStore(ctx: Context) {
             .putFloat("speedCal", s.speedCal.toFloat()).putString("lastDevice", s.lastDevice)
             .putBoolean("autoConnect", s.autoConnect)
             .putInt("audioRoute", s.audioRoute).putString("ttsEngine", s.ttsEngine)
+            .putBoolean("gpsOn", s.gpsOn)
             .apply()
     }
 }
@@ -409,13 +421,41 @@ class AlertCenter(private val ctx: Context) {
         .setUsage(usageFor(settings.audioRoute))
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
 
+    @Volatile var ttsInitStatus = -99
+    @Volatile var langInfo = ""
+    @Volatile private var focusReq: AudioFocusRequest? = null
+
+    private fun ttsErr(code: Int): String = when (code) {
+        TextToSpeech.ERROR_SYNTHESIS -> "فشل توليد الصوت"
+        TextToSpeech.ERROR_SERVICE -> "خدمة النطق متوقفة"
+        TextToSpeech.ERROR_OUTPUT -> "فشل إخراج الصوت"
+        TextToSpeech.ERROR_NETWORK -> "يحتاج إنترنت"
+        TextToSpeech.ERROR_NETWORK_TIMEOUT -> "انتهت مهلة الشبكة"
+        TextToSpeech.ERROR_INVALID_REQUEST -> "طلب غير صالح"
+        TextToSpeech.ERROR_NOT_INSTALLED_YET -> "بيانات الصوت غير محمّلة بعد"
+        else -> "كود الخطأ $code"
+    }
+
+    private val utter = object : UtteranceProgressListener() {
+        override fun onStart(utteranceId: String?) {}
+        override fun onDone(utteranceId: String?) { releaseFocus() }
+        @Deprecated("Deprecated in Java")
+        override fun onError(utteranceId: String?) { lastError = "خطأ نطق"; releaseFocus() }
+        override fun onError(utteranceId: String?, errorCode: Int) { lastError = "خطأ نطق: " + ttsErr(errorCode); releaseFocus() }
+        private fun releaseFocus() { try { focusReq?.let { am.abandonAudioFocusRequest(it) } } catch (_: Throwable) {} }
+    }
+
     private fun createTts(engine: String) {
         try { tts?.stop(); tts?.shutdown() } catch (_: Throwable) {}
         ttsReady = false
         arabicOk = false
         val listener = TextToSpeech.OnInitListener { status ->
+            ttsInitStatus = status
             if (status == TextToSpeech.SUCCESS) {
                 tts?.let { t ->
+                    langInfo = "ar=" + t.isLanguageAvailable(Locale("ar")) + "، en=" + t.isLanguageAvailable(Locale.US) +
+                        " (0 أو 1 أو 2 = متوفرة، سالب = غير متوفرة)"
+                    t.setOnUtteranceProgressListener(utter)
                     val cands = listOf(Locale("ar"), Locale("ar", "SA"), Locale("ar", "EG"), Locale("ar", "AE"))
                     for (l in cands) {
                         val r = t.isLanguageAvailable(l)
@@ -525,22 +565,20 @@ class AlertCenter(private val ctx: Context) {
 
     // ---- كلام
     fun speak(text: String): Boolean {
-        val t = tts ?: return false
-        if (!ttsReady || !arabicOk) return false
+        val t = tts
+        if (t == null || !ttsReady) { lastError = "محرك النطق غير جاهز"; return false }
+        if (!arabicOk) { lastError = "اللغة العربية غير مثبتة في محرك النطق"; return false }
         return try {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(speechAttrs()).build()
+            focusReq = req
             am.requestAudioFocus(req)
-            t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {}
-                override fun onDone(utteranceId: String?) { am.abandonAudioFocusRequest(req) }
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) { am.abandonAudioFocusRequest(req) }
-            })
             t.setAudioAttributes(speechAttrs())
             val p = android.os.Bundle()
             p.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
-            t.speak(text, TextToSpeech.QUEUE_ADD, p, "rx" + System.nanoTime()) == TextToSpeech.SUCCESS
+            val r = t.speak(text, TextToSpeech.QUEUE_ADD, p, "rx" + System.nanoTime())
+            if (r != TextToSpeech.SUCCESS) lastError = "فشل إرسال طلب النطق"
+            r == TextToSpeech.SUCCESS
         } catch (t2: Throwable) {
             lastError = "النطق: " + (t2.message ?: t2.toString())
             false
@@ -621,6 +659,8 @@ class AlertCenter(private val ctx: Context) {
             if (cur == 0) sb.append("⚠ مستوى هذا المسار صفر! ارفعه من إعدادات الشاشة أو بدّل المسار.\n")
         } catch (_: Throwable) {}
         sb.append("محرك النطق الافتراضي: ${try { tts?.defaultEngine ?: "؟" } catch (_: Throwable) { "؟" }}، المستخدم: ${if (currentEngine.isBlank()) "الافتراضي" else currentEngine}\n")
+        sb.append("حالة تهيئة النطق: $ttsInitStatus (0 = نجاح)\n")
+        if (langInfo.isNotBlank()) sb.append("توفر اللغات: $langInfo\n")
         sb.append("محرك النطق: ").append(if (ttsReady) "جاهز" else "غير جاهز").append("\n")
         sb.append("اللغة العربية: ").append(if (arabicOk) "متوفرة" else "غير متوفرة").append("\n")
         try {
@@ -643,15 +683,18 @@ class AlertCenter(private val ctx: Context) {
     fun testSpeakEnglish(): String {
         val t = tts ?: return "محرك النطق غير موجود"
         if (!ttsReady) return "محرك النطق غير جاهز"
+        val avail = t.isLanguageAvailable(Locale.US)
+        if (avail < TextToSpeech.LANG_AVAILABLE) return "الإنجليزية غير متوفرة في محرك النطق (الكود $avail)"
         thread {
             try {
+                t.setAudioAttributes(speechAttrs())
                 t.setLanguage(Locale.US)
                 t.speak("This is a sound test", TextToSpeech.QUEUE_FLUSH, null, "rxen")
                 Thread.sleep(3500)
                 if (arabicOk) t.setLanguage(arLocale)
             } catch (_: Throwable) {}
         }
-        return "تم إرسال جملة إنجليزية للنطق"
+        return "تم إرسال جملة إنجليزية للنطق (إن لم تسمعها فاضغط تحديث النتائج لترى الخطأ)"
     }
 
     fun shutdown() {
@@ -1252,5 +1295,68 @@ object Exporter {
                 dir.path + "/" + name
             }
         } catch (_: Throwable) { null }
+    }
+}
+
+
+// =====================================================================
+//  GPS الجهاز (السرعة والموقع داخل الجهاز فقط، بدون إنترنت ولا رفع)
+// =====================================================================
+class GpsTracker(private val ctx: Context) {
+    val speedKmh = MutableStateFlow<Double?>(null)
+    val accuracyM = MutableStateFlow<Float?>(null)
+    val running = MutableStateFlow(false)
+    @Volatile var lastFixMs = 0L
+    private val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+    private val handler = Handler(Looper.getMainLooper())
+
+    private val watchdog: Runnable = object : Runnable {
+        override fun run() {
+            if (running.value) {
+                if (System.currentTimeMillis() - lastFixMs > 5000) speedKmh.value = null
+                handler.postDelayed(this, 2000)
+            }
+        }
+    }
+
+    private val listener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            lastFixMs = System.currentTimeMillis()
+            accuracyM.value = if (location.hasAccuracy()) location.accuracy else null
+            speedKmh.value = if (location.hasSpeed()) location.speed * 3.6 else null
+        }
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+        @Deprecated("Deprecated in Java")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+    }
+
+    fun hasPermission(): Boolean =
+        ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    @SuppressLint("MissingPermission")
+    fun start(): Boolean {
+        if (running.value) return true
+        if (!hasPermission()) return false
+        return try {
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, listener, Looper.getMainLooper())
+            running.value = true
+            handler.postDelayed(watchdog, 2000)
+            true
+        } catch (_: Throwable) { false }
+    }
+
+    fun stop() {
+        try { lm.removeUpdates(listener) } catch (_: Throwable) {}
+        running.value = false
+        speedKmh.value = null
+        accuracyM.value = null
+        handler.removeCallbacks(watchdog)
+    }
+
+    /** السرعة الحالية إن كان آخر تحديث حديثاً (أقل من 4 ثوانٍ) */
+    fun fresh(): Double? {
+        val s = speedKmh.value ?: return null
+        return if (System.currentTimeMillis() - lastFixMs < 4000) s else null
     }
 }
