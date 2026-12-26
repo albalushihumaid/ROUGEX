@@ -60,6 +60,9 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     val settings = MutableStateFlow(settingsStore.load())
     val alerts = AlertCenter(ctx)
     val lib = LibraryStore(ctx)
+    val gps = GpsTracker(ctx)
+    private var lastGpsT = 0L
+    private var lastGpsSave = 0L
     val docs = MutableStateFlow(lib.docs())
     val marks = MutableStateFlow(lib.marks())
     val pins = MutableStateFlow(lib.pins())
@@ -97,6 +100,14 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     init {
         alerts.settings = settings.value
         if (settings.value.ttsEngine.isNotBlank()) alerts.useEngine(settings.value.ttsEngine)
+        if (settings.value.gpsOn && gps.hasPermission()) gps.start()
+        // عند عدم الاتصال بجهاز الفحص: نحسب المسافة والرحلات من GPS
+        viewModelScope.launch {
+            while (true) {
+                delay(1000)
+                if (!connected.value) gpsTick()
+            }
+        }
         alerts.startup()
         // اتصال تلقائي بآخر جهاز فحص، مع إعادة المحاولة كل 30 ثانية ما دام غير متصل
         viewModelScope.launch {
@@ -109,6 +120,52 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     }
 
     @Volatile private var userDisconnected = false
+
+    fun setGps(on: Boolean) {
+        updateSettings { it.copy(gpsOn = on) }
+        if (on) {
+            if (!gps.start()) exportMsg.value = "تعذر تشغيل GPS. تحقق من إذن الموقع"
+        } else gps.stop()
+    }
+
+    private fun gpsTick() {
+        val now = System.currentTimeMillis()
+        val spd = gps.fresh()
+        val dt = if (lastGpsT == 0L) 0L else now - lastGpsT
+        lastGpsT = now
+        if (spd != null && dt in 1..5000) {
+            odoExact += spd * (dt / 3_600_000.0)
+            odo.value = odoExact.toInt()
+            if (now - lastGpsSave > 10_000) { store.odoExact = odoExact; lastGpsSave = now }
+        }
+        updateTrip(now)
+    }
+
+    /** معايرة السرعة على سرعة GPS (الأقرب للحقيقية): يقيس نسبة GPS إلى سرعة السيارة الخام على سرعة ثابتة */
+    fun calibrateWithGps() {
+        viewModelScope.launch(Dispatchers.Default) {
+            if (!connected.value) { exportMsg.value = "اتصل بجهاز الفحص أولاً"; return@launch }
+            if (!gps.running.value) { exportMsg.value = "فعّل GPS من الإعدادات أولاً"; return@launch }
+            exportMsg.value = "قد بسرعة ثابتة فوق 40 كم/س لمدة 15 ثانية..."
+            val ratios = mutableListOf<Double>()
+            var prev = -1.0
+            for (i in 0 until 30) {
+                delay(500)
+                val g = gps.fresh()
+                val raw = rawSpeed
+                if (g != null && raw > 40 && (prev < 0 || Math.abs(raw - prev) < 1.5)) ratios += g / raw
+                prev = raw
+            }
+            if (ratios.size < 10) {
+                exportMsg.value = "قراءات غير كافية. قد بسرعة ثابتة فوق 40 كم/س وأعد المحاولة"
+                return@launch
+            }
+            val pct = ((ratios.average() - 1.0) * 100.0).coerceIn(-10.0, 15.0)
+            val r = Math.round(pct * 10) / 10.0
+            updateSettings { it.copy(speedCal = r) }
+            exportMsg.value = "تمت المعايرة على سرعة GPS: " + (if (r >= 0) "+" else "") + r + "%"
+        }
+    }
 
     fun setAudioRoute(i: Int) = updateSettings { it.copy(audioRoute = i) }
 
@@ -209,7 +266,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     // ---- الرحلات
     private fun updateTrip(now: Long) {
         val l = live.value
-        val spd = l["0D"] ?: return
+        val spd = l["0D"] ?: gps.fresh() ?: return
         val dt = if (lastTripT == 0L) 0L else now - lastTripT
         lastTripT = now
         if (tripStart == 0L) {
@@ -268,6 +325,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         pendingOpen.value = DocTarget(d.id, page)
         return true
     }
+
+    fun refreshSoundLog() { soundLog.value = alerts.diagnose() }
 
     fun soundTest(kind: Int) {
         viewModelScope.launch(Dispatchers.Default) {
@@ -407,6 +466,8 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         link?.close(); link = null; elm = null
         welcomed = false
         LiveBus.live.value = emptyMap()
+        live.value = emptyMap()
+        rawSpeed = 0.0
         connected.value = false
         deviceName.value = ""
         status.value = "غير متصل"
@@ -603,6 +664,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         store.odoExact = odoExact
         disconnect()
         alerts.shutdown()
+        gps.stop()
         Overlay.stop(ctx)
         super.onCleared()
     }
