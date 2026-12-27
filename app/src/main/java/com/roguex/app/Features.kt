@@ -1,6 +1,5 @@
 package com.roguex.app
 
-import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,7 +7,6 @@ import android.app.Service
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -17,9 +15,6 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.pdf.PdfRenderer
-import android.location.Location
-import android.location.LocationListener
-import android.location.LocationManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -28,10 +23,7 @@ import android.media.AudioTrack
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.Environment
-import android.os.Handler
-import android.os.Looper
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
@@ -45,7 +37,6 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.core.content.ContextCompat
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,7 +79,7 @@ data class AppSettings(
     val autoConnect: Boolean = true,
     val audioRoute: Int = 0,
     val ttsEngine: String = "",
-    val gpsOn: Boolean = false
+    val keepAlive: Boolean = true
 )
 
 class SettingsStore(ctx: Context) {
@@ -116,7 +107,7 @@ class SettingsStore(ctx: Context) {
             autoConnect = sp.getBoolean("autoConnect", true),
             audioRoute = sp.getInt("audioRoute", 0),
             ttsEngine = sp.getString("ttsEngine", "") ?: "",
-            gpsOn = sp.getBoolean("gpsOn", false)
+            keepAlive = sp.getBoolean("keepAlive", true)
         )
     }
 
@@ -132,7 +123,7 @@ class SettingsStore(ctx: Context) {
             .putFloat("speedCal", s.speedCal.toFloat()).putString("lastDevice", s.lastDevice)
             .putBoolean("autoConnect", s.autoConnect)
             .putInt("audioRoute", s.audioRoute).putString("ttsEngine", s.ttsEngine)
-            .putBoolean("gpsOn", s.gpsOn)
+            .putBoolean("keepAlive", s.keepAlive)
             .apply()
     }
 }
@@ -1301,63 +1292,32 @@ object Exporter {
 
 
 // =====================================================================
-//  GPS الجهاز (السرعة والموقع داخل الجهاز فقط، بدون إنترنت ولا رفع)
+//  إبقاء التطبيق حياً في الخلفية أثناء الاتصال (لئلا يقتله النظام فينقطع الاتصال)
 // =====================================================================
-class GpsTracker(private val ctx: Context) {
-    val speedKmh = MutableStateFlow<Double?>(null)
-    val accuracyM = MutableStateFlow<Float?>(null)
-    val running = MutableStateFlow(false)
-    @Volatile var lastFixMs = 0L
-    private val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-    private val handler = Handler(Looper.getMainLooper())
+class KeepAliveService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
 
-    private val watchdog: Runnable = object : Runnable {
-        override fun run() {
-            if (running.value) {
-                if (System.currentTimeMillis() - lastFixMs > 5000) speedKmh.value = null
-                handler.postDelayed(this, 2000)
-            }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(NotificationChannel("rx_keep", "ROGUE X", NotificationManager.IMPORTANCE_LOW))
+            val n = Notification.Builder(this, "rx_keep").setContentTitle("ROGUE X")
+                .setContentText("متصل بالسيارة").setSmallIcon(android.R.drawable.ic_menu_compass).build()
+            if (Build.VERSION.SDK_INT >= 34) startForeground(1002, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            else startForeground(1002, n)
+        } catch (_: Throwable) {
+            stopSelf()
         }
+        return START_STICKY
+    }
+}
+
+object KeepAlive {
+    fun start(ctx: Context) {
+        try { ctx.startForegroundService(Intent(ctx, KeepAliveService::class.java)) } catch (_: Throwable) {}
     }
 
-    private val listener = object : LocationListener {
-        override fun onLocationChanged(location: Location) {
-            lastFixMs = System.currentTimeMillis()
-            accuracyM.value = if (location.hasAccuracy()) location.accuracy else null
-            speedKmh.value = if (location.hasSpeed()) location.speed * 3.6 else null
-        }
-        override fun onProviderEnabled(provider: String) {}
-        override fun onProviderDisabled(provider: String) {}
-        @Deprecated("Deprecated in Java")
-        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-    }
-
-    fun hasPermission(): Boolean =
-        ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-
-    @SuppressLint("MissingPermission")
-    fun start(): Boolean {
-        if (running.value) return true
-        if (!hasPermission()) return false
-        return try {
-            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, listener, Looper.getMainLooper())
-            running.value = true
-            handler.postDelayed(watchdog, 2000)
-            true
-        } catch (_: Throwable) { false }
-    }
-
-    fun stop() {
-        try { lm.removeUpdates(listener) } catch (_: Throwable) {}
-        running.value = false
-        speedKmh.value = null
-        accuracyM.value = null
-        handler.removeCallbacks(watchdog)
-    }
-
-    /** السرعة الحالية إن كان آخر تحديث حديثاً (أقل من 4 ثوانٍ) */
-    fun fresh(): Double? {
-        val s = speedKmh.value ?: return null
-        return if (System.currentTimeMillis() - lastFixMs < 4000) s else null
+    fun stop(ctx: Context) {
+        try { ctx.stopService(Intent(ctx, KeepAliveService::class.java)) } catch (_: Throwable) {}
     }
 }
