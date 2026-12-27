@@ -60,9 +60,6 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     val settings = MutableStateFlow(settingsStore.load())
     val alerts = AlertCenter(ctx)
     val lib = LibraryStore(ctx)
-    val gps = GpsTracker(ctx)
-    private var lastGpsT = 0L
-    private var lastGpsSave = 0L
     val docs = MutableStateFlow(lib.docs())
     val marks = MutableStateFlow(lib.marks())
     val pins = MutableStateFlow(lib.pins())
@@ -95,76 +92,38 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     private var tripHasFuel = false
     private var lastTripT = 0L
     private var stoppedSince = 0L
+    val connLog = MutableStateFlow<List<String>>(emptyList())
+    private val logFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private var lastAutoLog = 0L
     private var welcomed = false
 
     init {
         alerts.settings = settings.value
         if (settings.value.ttsEngine.isNotBlank()) alerts.useEngine(settings.value.ttsEngine)
-        if (settings.value.gpsOn && gps.hasPermission()) gps.start()
-        // عند عدم الاتصال بجهاز الفحص: نحسب المسافة والرحلات من GPS
-        viewModelScope.launch {
-            while (true) {
-                delay(1000)
-                if (!connected.value) gpsTick()
-            }
-        }
         alerts.startup()
         // اتصال تلقائي بآخر جهاز فحص، مع إعادة المحاولة كل 30 ثانية ما دام غير متصل
         viewModelScope.launch {
             delay(2500)
             while (true) {
                 autoConnect()
-                delay(30_000)
+                delay(10_000)
             }
         }
     }
 
     @Volatile private var userDisconnected = false
 
-    fun setGps(on: Boolean) {
-        updateSettings { it.copy(gpsOn = on) }
-        if (on) {
-            if (!gps.start()) exportMsg.value = "تعذر تشغيل GPS. تحقق من إذن الموقع"
-        } else gps.stop()
+    fun logConn(msg: String) {
+        val line = logFmt.format(Date()) + " — " + msg
+        connLog.value = (listOf(line) + connLog.value).take(60)
     }
 
-    private fun gpsTick() {
-        val now = System.currentTimeMillis()
-        val spd = gps.fresh()
-        val dt = if (lastGpsT == 0L) 0L else now - lastGpsT
-        lastGpsT = now
-        if (spd != null && dt in 1..5000) {
-            odoExact += spd * (dt / 3_600_000.0)
-            odo.value = odoExact.toInt()
-            if (now - lastGpsSave > 10_000) { store.odoExact = odoExact; lastGpsSave = now }
-        }
-        updateTrip(now)
-    }
+    fun appVisible(visible: Boolean) = logConn(if (visible) "التطبيق ظاهر" else "التطبيق انتقل للخلفية")
 
-    /** معايرة السرعة على سرعة GPS (الأقرب للحقيقية): يقيس نسبة GPS إلى سرعة السيارة الخام على سرعة ثابتة */
-    fun calibrateWithGps() {
-        viewModelScope.launch(Dispatchers.Default) {
-            if (!connected.value) { exportMsg.value = "اتصل بجهاز الفحص أولاً"; return@launch }
-            if (!gps.running.value) { exportMsg.value = "فعّل GPS من الإعدادات أولاً"; return@launch }
-            exportMsg.value = "قد بسرعة ثابتة فوق 40 كم/س لمدة 15 ثانية..."
-            val ratios = mutableListOf<Double>()
-            var prev = -1.0
-            for (i in 0 until 30) {
-                delay(500)
-                val g = gps.fresh()
-                val raw = rawSpeed
-                if (g != null && raw > 40 && (prev < 0 || Math.abs(raw - prev) < 1.5)) ratios += g / raw
-                prev = raw
-            }
-            if (ratios.size < 10) {
-                exportMsg.value = "قراءات غير كافية. قد بسرعة ثابتة فوق 40 كم/س وأعد المحاولة"
-                return@launch
-            }
-            val pct = ((ratios.average() - 1.0) * 100.0).coerceIn(-10.0, 15.0)
-            val r = Math.round(pct * 10) / 10.0
-            updateSettings { it.copy(speedCal = r) }
-            exportMsg.value = "تمت المعايرة على سرعة GPS: " + (if (r >= 0) "+" else "") + r + "%"
-        }
+    fun exportConnLog() {
+        val sb = StringBuilder("event\n")
+        connLog.value.reversed().forEach { sb.append(it.replace(',', ' ')).append('\n') }
+        exportText("rogue_connection_log_${stamp()}.csv", sb.toString())
     }
 
     fun setAudioRoute(i: Int) = updateSettings { it.copy(audioRoute = i) }
@@ -175,11 +134,13 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     }
 
     fun manualConnect(d: BluetoothDevice) { userDisconnected = false; connect(d) }
-    fun userDisconnect() { userDisconnected = true; disconnect() }
+    fun userDisconnect() { userDisconnected = true; logConn("قطع يدوي من المستخدم"); disconnect() }
 
     fun autoConnect() {
         val s = settings.value
         if (!s.autoConnect || userDisconnected || s.lastDevice.isBlank() || connected.value || busy.value) return
+        val t0 = System.currentTimeMillis()
+        if (t0 - lastAutoLog > 60_000) { lastAutoLog = t0; logConn("محاولة اتصال تلقائي") }
         try {
             val ad = BluetoothAdapter.getDefaultAdapter() ?: return
             if (!ad.isEnabled) return
@@ -266,7 +227,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
     // ---- الرحلات
     private fun updateTrip(now: Long) {
         val l = live.value
-        val spd = l["0D"] ?: gps.fresh() ?: return
+        val spd = l["0D"] ?: return
         val dt = if (lastTripT == 0L) 0L else now - lastTripT
         lastTripT = now
         if (tripStart == 0L) {
@@ -461,13 +422,13 @@ class AppVm(app: Application) : AndroidViewModel(app) {
 
     // ------------------------------------------------------------- connection
     fun disconnect() {
+        if (connected.value) logConn("أُغلق الاتصال")
+        KeepAlive.stop(ctx)
         endTrip(System.currentTimeMillis())
         poll?.cancel(); poll = null
         link?.close(); link = null; elm = null
         welcomed = false
         LiveBus.live.value = emptyMap()
-        live.value = emptyMap()
-        rawSpeed = 0.0
         connected.value = false
         deviceName.value = ""
         status.value = "غير متصل"
@@ -479,6 +440,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             busy.value = true
             val name = (try { device.name } catch (_: Throwable) { null }) ?: device.address
             status.value = "جارِ الاتصال بـ $name ..."
+            logConn("محاولة الاتصال بـ$name")
             val type = try { device.type } catch (_: Throwable) { BluetoothDevice.DEVICE_TYPE_UNKNOWN }
             val cands: List<() -> Link> = when (type) {
                 BluetoothDevice.DEVICE_TYPE_LE -> listOf({ BleLink(ctx, device) })
@@ -493,11 +455,13 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                     val e = Elm(l)
                     e.init()
                     link = l; elm = e
+                    logConn("نجح الاتصال عبر " + l.javaClass.simpleName)
                     break
                 } catch (c: CancellationException) {
                     l.close(); throw c
                 } catch (t: Throwable) {
                     l.close(); err = t.message ?: t.toString()
+                    logConn("فشل " + l.javaClass.simpleName + ": " + err)
                 }
             }
             val e = elm
@@ -511,6 +475,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                 vin.value = mutex.withLock { e.vin() }
             } catch (_: Throwable) {}
             connected.value = true
+            if (settings.value.keepAlive) KeepAlive.start(ctx)
             deviceName.value = name
             updateSettings { it.copy(lastDevice = device.address) }
             status.value = "متصل ✔ $name"
@@ -527,23 +492,35 @@ class AppVm(app: Application) : AndroidViewModel(app) {
             if (ids.isEmpty()) { status.value = "متصل، لكن لم أجد حساسات مدعومة"; return@launch }
             var cycle = 0
             var errs = 0
+            var lastErr = ""
             var lastSpeedT = System.currentTimeMillis()
             var lastSave = 0L
             var lastBox = 0L
             while (isActive) {
                 for (p in ids) {
                     if (p.id !in FAST && cycle % 4 != 0) continue
+                    delay(10)
                     var failed = false
                     val b = try {
                         mutex.withLock { e.pid(p.id) }
                     } catch (c: CancellationException) {
                         throw c
                     } catch (t: Throwable) {
-                        failed = true; null
+                        failed = true
+                        lastErr = t.javaClass.simpleName + ": " + (t.message ?: "")
+                        null
                     }
                     if (failed) {
                         errs++
-                        if (errs > 6) { status.value = "انقطع الاتصال بالجهاز"; alerts.connectionLost(); disconnect(); return@launch }
+                        if (errs == 1) logConn("خطأ قراءة: $lastErr")
+                        if (errs > 6) {
+                            logConn("انقطع الاتصال بعد $errs أخطاء متتالية: $lastErr")
+                            status.value = "انقطع الاتصال بالجهاز"
+                            alerts.connectionLost()
+                            disconnect()
+                            viewModelScope.launch { delay(3000); autoConnect() }
+                            return@launch
+                        }
                         continue
                     } else errs = 0
                     val v0 = b?.let { p.calc(it) } ?: continue
@@ -577,7 +554,7 @@ class AppVm(app: Application) : AndroidViewModel(app) {
                 updateTrip(nowMs)
                 recordRow(nowMs)
                 cycle++
-                delay(40)
+                delay(120)
             }
         }
     }
@@ -664,7 +641,6 @@ class AppVm(app: Application) : AndroidViewModel(app) {
         store.odoExact = odoExact
         disconnect()
         alerts.shutdown()
-        gps.stop()
         Overlay.stop(ctx)
         super.onCleared()
     }
