@@ -149,7 +149,6 @@ fun RogueApp(vm: AppVm) {
             Surface(Modifier.fillMaxSize(), color = Bg, contentColor = Color.White) {
                 val ctx = LocalContext.current
                 var tab by remember { mutableIntStateOf(12) }
-                var driveFull by remember { mutableStateOf(false) }
                 val connected by vm.connected.collectAsState()
                 val pendingDoc by vm.pendingOpen.collectAsState()
                 val st by vm.settings.collectAsState()
@@ -161,28 +160,11 @@ fun RogueApp(vm: AppVm) {
                         vm.exportMsg.value = ""
                     }
                 }
-                LaunchedEffect(connected) { if (connected && tab == 12) tab = 0 }
+                LaunchedEffect(connected) { if (connected) tab = 0 }
                 LaunchedEffect(pendingDoc) { if (pendingDoc != null) tab = 9 }
                 LaunchedEffect(Unit) { if (st.overlayOn && Overlay.canDraw(ctx)) Overlay.start(ctx) }
                 AiDialogHost(vm)
-                val cfgNow = LocalConfiguration.current
-                val tile = cfgNow.screenHeightDp < 300 && cfgNow.screenWidthDp < 900
-                if (tile) {
-                    // نافذة صغيرة (مربع في الواجهة أو نصف شاشة): عرض مدمج فقط
-                    Box(
-                        Modifier.fillMaxSize()
-                            .background(Brush.verticalGradient(listOf(Color(0xFF040913), Color(0xFF0A1B3A))))
-                            .padding(6.dp)
-                    ) { DriveTile(vm) }
-                } else if (tab == 1 && driveFull) {
-                    Column(
-                        Modifier.fillMaxSize()
-                            .background(Brush.verticalGradient(listOf(Color(0xFF040913), Color(0xFF0A1B3A))))
-                    ) {
-                        AlertBanner(vm.alerts)
-                        Box(Modifier.weight(1f).fillMaxWidth().padding(8.dp)) { DriveScreen(vm, true) { driveFull = false } }
-                    }
-                } else Column(
+                Column(
                     Modifier.fillMaxSize()
                         .background(Brush.verticalGradient(listOf(Color(0xFF040913), Color(0xFF0A1B3A))))
                 ) {
@@ -191,7 +173,7 @@ fun RogueApp(vm: AppVm) {
                     val content: @Composable () -> Unit = {
                         when (tab) {
                             0 -> Dashboard(vm)
-                            1 -> DriveScreen(vm, false) { driveFull = true }
+                            1 -> DriveScreen(vm)
                             2 -> TripsScreen(vm)
                             3 -> ExpensesScreen(vm)
                             4 -> EngineScreen(vm)
@@ -771,6 +753,7 @@ fun ConnectScreen(vm: AppVm) {
                 )
             }
         }
+        item { ConnLogPanel(vm) }
         items(sorted) { d ->
             Panel(Modifier.fillMaxWidth().clickable { vm.manualConnect(d) }) {
                 Text(devName(d), fontWeight = FontWeight.Bold)
