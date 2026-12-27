@@ -1,6 +1,5 @@
 package com.roguex.app
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
@@ -1186,106 +1185,32 @@ private fun BigStat(label: String, value: String, unit: String, color: Color, mo
     }
 }
 
-fun Context.findActivity(): android.app.Activity? {
-    var c: Context = this
-    while (c is android.content.ContextWrapper) {
-        if (c is android.app.Activity) return c
-        c = c.baseContext
-    }
-    return null
-}
-
-/** يفتح الخريطة في النافذة المجاورة، وهذا لا يعمل إلا إذا كان التطبيق نفسه في وضع الشاشة المقسومة */
-fun openMapsSplit(ctx: Context) {
-    try {
-        val act = ctx.findActivity()
-        if (act == null || !act.isInMultiWindowMode) {
-            Toast.makeText(
-                ctx,
-                "التطبيق ليس في نافذة مقسومة. افتحه في نافذة مقسومة من نظام الشاشة أولاً، أو استخدم زر «خريطة + عدادات عائمة»",
-                Toast.LENGTH_LONG
-            ).show()
-            return
-        }
-        val i = ctx.packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
-        if (i == null) {
-            Toast.makeText(ctx, "خرائط Google غير مثبتة", Toast.LENGTH_SHORT).show()
-            return
-        }
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
-        ctx.startActivity(i)
-    } catch (_: Throwable) {}
-}
-
-/** الحل الأضمن: تشغيل العدادات العائمة ثم فتح خرائط Google، فتظهر العدادات فوق الخريطة */
-fun mapsWithOverlay(ctx: Context, vm: AppVm) {
-    if (!Overlay.canDraw(ctx)) {
-        Toast.makeText(ctx, "امنح إذن «الظهور فوق التطبيقات» ثم اضغط الزر مرة ثانية", Toast.LENGTH_LONG).show()
-        try { ctx.startActivity(Overlay.permissionIntent(ctx).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Throwable) {}
-        return
-    }
-    vm.updateSettings { it.copy(overlayOn = true) }
-    Overlay.start(ctx)
-    launchApp(ctx, "com.google.android.apps.maps")
-}
-
 @Composable
-fun DriveScreen(vm: AppVm, full: Boolean = false, onToggleFull: () -> Unit = {}) {
-    val ctx = LocalContext.current
+fun DriveScreen(vm: AppVm) {
     val live by vm.live.collectAsState()
     val conn by vm.connected.collectAsState()
     val tl by vm.tripLive.collectAsState()
-    val gSpeed by vm.gps.speedKmh.collectAsState()
-    val gAcc by vm.gps.accuracyM.collectAsState()
-    val gRun by vm.gps.running.collectAsState()
-    val cfg = LocalConfiguration.current
-    val narrow = cfg.screenWidthDp < 700
-    val short = cfg.screenHeightDp < 420
-    val obd = live["0D"]
-    val spd: Double? = obd ?: gSpeed
-    if (!conn && gSpeed == null) {
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-            Empty("اتصل بالسيارة من تبويب «الاتصال»، أو فعّل GPS من الإعدادات")
-            if (full) OutlinedButton(onClick = onToggleFull) { Text("⛶ تصغير") }
-        }
-        return
-    }
-    val rpm = live["0C"]; val cool = live["05"]; val volt = live["42"]
+    val narrow = LocalConfiguration.current.screenWidthDp < 700
+    if (!conn) { Empty("اتصل بالسيارة أولاً من تبويب «الاتصال»"); return }
+    val spd = live["0D"]; val rpm = live["0C"]; val cool = live["05"]; val volt = live["42"]
     val rate = FuelMath.rateLph(live)
     val lp = if (rate != null && spd != null && spd > 5) rate / spd * 100 else null
     val hot = cool != null && cool > 108
     val lowV = volt != null && (volt < 11.8 || volt > 15.2)
-    val speedSize = if (short) 80.sp else if (narrow) 110.sp else 170.sp
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { mapsWithOverlay(ctx, vm) }) { Text("🗺 خريطة + عدادات عائمة") }
-            OutlinedButton(onClick = { openMapsSplit(ctx) }) { Text("🗺 الخريطة بجانبي") }
-            OutlinedButton(onClick = onToggleFull) { Text(if (full) "⛶ تصغير" else "⛶ ملء الشاشة") }
-        }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
-            Text(spd?.let { "%.0f".format(it) } ?: "—", fontSize = speedSize, fontWeight = FontWeight.ExtraBold)
-            Text(" km/h", fontSize = 22.sp, color = Dim, modifier = Modifier.padding(bottom = 18.dp))
-        }
-        Text(
-            (if (obd != null) "المصدر: السيارة" else "المصدر: GPS") +
-                (if (gRun) " • 🛰 GPS " + (gSpeed?.let { "%.0f".format(it) } ?: "—") + (gAcc?.let { " (±" + it.toInt() + " م)" } ?: "") else ""),
-            color = Dim, fontSize = 13.sp
-        )
-        if (conn) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                BigStat("الدورات", rpm?.let { "%.0f".format(it) } ?: "—", "rpm", Accent, Modifier.weight(1f))
-                BigStat("الحرارة", cool?.let { "%.0f".format(it) } ?: "—", "°C", if (hot) Bad else Good, Modifier.weight(1f))
-                BigStat("البطارية", volt?.let { "%.1f".format(it) } ?: "—", "V", if (lowV) Bad else Good, Modifier.weight(1f))
-            }
+            Text(spd?.let { "%.0f".format(it) } ?: "—", fontSize = if (narrow) 110.sp else 170.sp, fontWeight = FontWeight.ExtraBold)
+            Text(" km/h", fontSize = 22.sp, color = Dim, modifier = Modifier.padding(bottom = 22.dp))
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (conn) BigStat("الاستهلاك", lp?.let { "%.1f".format(it) } ?: "—", "لتر/100كم", Warn, Modifier.weight(1f))
+            BigStat("الدورات", rpm?.let { "%.0f".format(it) } ?: "—", "rpm", Accent, Modifier.weight(1f))
+            BigStat("الحرارة", cool?.let { "%.0f".format(it) } ?: "—", "°C", if (hot) Bad else Good, Modifier.weight(1f))
+            BigStat("البطارية", volt?.let { "%.1f".format(it) } ?: "—", "V", if (lowV) Bad else Good, Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigStat("الاستهلاك", lp?.let { "%.1f".format(it) } ?: "—", "لتر/100كم", Warn, Modifier.weight(1f))
             BigStat("مسافة الرحلة", tl?.let { "%.1f".format(it.km) } ?: "0.0", "كم", Accent, Modifier.weight(1f))
         }
-        Text("للعرض مع الخريطة: «خريطة + عدادات عائمة» تفتح الخريطة وتبقي القراءات فوقها. أو شغّل التطبيق في نافذة صغيرة (تقسيم الشاشة أو مربع الواجهة) فيتحول تلقائياً لعرض مدمج.", color = Dim, fontSize = 11.sp)
     }
 }
 
@@ -1338,90 +1263,27 @@ fun SpeedConnPanel(vm: AppVm) {
             Button(onClick = { dlg = true }) { Text("معايرة بعداد السيارة") }
             OutlinedButton(onClick = { vm.updateSettings { it.copy(speedCal = 0.0) } }) { Text("إلغاء التصحيح") }
         }
-        GpsSection(vm)
-        SwitchRow("اتصال تلقائي بآخر جهاز فحص", "يتصل عند فتح التطبيق ويعيد المحاولة كل 30 ثانية. إن ضغطت «قطع الاتصال» يتوقف حتى تتصل يدوياً.", s.autoConnect) { on ->
+        SwitchRow("اتصال تلقائي بآخر جهاز فحص", "يتصل عند فتح التطبيق ويعيد المحاولة كل 10 ثوانٍ. إن ضغطت «قطع الاتصال» يتوقف حتى تتصل يدوياً.", s.autoConnect) { on ->
             vm.updateSettings { it.copy(autoConnect = on) }
         }
-    }
-}
-
-
-@Composable
-fun GpsSection(vm: AppVm) {
-    val ctx = LocalContext.current
-    val s by vm.settings.collectAsState()
-    val gs by vm.gps.speedKmh.collectAsState()
-    val acc by vm.gps.accuracyM.collectAsState()
-    val run by vm.gps.running.collectAsState()
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) vm.setGps(true) else Toast.makeText(ctx, "لم يُمنح إذن الموقع", Toast.LENGTH_LONG).show()
-    }
-    val g = gs
-    SwitchRow(
-        "استخدام GPS الشاشة",
-        "يقرأ السرعة والمسافة من مستقبل GPS في الجهاز نفسه (بدون إنترنت، ولا يُرسل الموقع لأي جهة). يعمل كسرعة احتياطية ولتسجيل الرحلات عند غياب الاتصال بجهاز الفحص.",
-        s.gpsOn
-    ) { on ->
-        if (on) {
-            if (vm.gps.hasPermission()) vm.setGps(true) else permLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
-        } else vm.setGps(false)
-    }
-    if (s.gpsOn) {
-        Text(
-            if (!run) "GPS: لم يبدأ (تحقق من إذن الموقع)"
-            else if (g == null) "GPS: بانتظار الإشارة (قد يحتاج دقيقة في مكان مكشوف)"
-            else "GPS: " + "%.0f".format(g) + " كم/س" + (acc?.let { " • الدقة ±" + it.toInt() + " م" } ?: ""),
-            color = if (g != null) Good else Warn, fontSize = 13.sp, modifier = Modifier.padding(bottom = 6.dp)
-        )
-        Button(onClick = { vm.calibrateWithGps() }) { Text("معايرة السرعة على GPS (الحقيقية)") }
-    }
-}
-
-
-// =====================================================================
-//  عرض النافذة الصغيرة (مربع في الواجهة الرئيسية أو نصف شاشة)
-// =====================================================================
-@Composable
-private fun TileStat(icon: String, value: String, color: Color) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(icon, fontSize = 14.sp)
-        Text(value, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = color)
-    }
-}
-
-@Composable
-fun DriveTile(vm: AppVm) {
-    val live by vm.live.collectAsState()
-    val conn by vm.connected.collectAsState()
-    val gSpeed by vm.gps.speedKmh.collectAsState()
-    val tl by vm.tripLive.collectAsState()
-    val obd = live["0D"]
-    val spd: Double? = obd ?: gSpeed
-    val rpm = live["0C"]; val cool = live["05"]; val volt = live["42"]
-    val hot = cool != null && cool > 108
-    val lowV = volt != null && (volt < 11.8 || volt > 15.2)
-    val rate = FuelMath.rateLph(live)
-    val lp = if (rate != null && spd != null && spd > 5) rate / spd * 100 else null
-    Row(
-        Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp))
-            .background(if (hot) Color(0x33FF5252) else Color.Transparent),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceEvenly
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(spd?.let { "%.0f".format(it) } ?: "—", fontSize = 64.sp, fontWeight = FontWeight.ExtraBold)
-            Text("km/h" + (if (obd == null && gSpeed != null) " • GPS" else ""), color = Dim, fontSize = 12.sp)
+        SwitchRow("إبقاء الاتصال في الخلفية", "يمنع النظام من إغلاق التطبيق أثناء استخدامك تطبيقاً آخر (مثل الخريطة)، فلا ينقطع جهاز الفحص. يظهر إشعار صغير أثناء الاتصال.", s.keepAlive) { on ->
+            vm.updateSettings { it.copy(keepAlive = on) }
+            if (!on) KeepAlive.stop(ctx)
         }
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                TileStat("⚙️", if (conn) (rpm?.let { "%.0f".format(it) } ?: "—") else "—", Accent)
-                TileStat("🌡️", if (conn) (cool?.let { "%.0f°".format(it) } ?: "—") else "—", if (hot) Bad else Good)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                TileStat("🔋", if (conn) (volt?.let { "%.1f".format(it) } ?: "—") else "—", if (lowV) Bad else Good)
-                if (lp != null) TileStat("⛽", "%.1f".format(lp), Warn)
-                else TileStat("📏", tl?.let { "%.1f".format(it.km) } ?: "0.0", Accent)
-            }
-        }
+    }
+}
+
+
+// ------------------------------------------------------------------ سجل الاتصال
+@Composable
+fun ConnLogPanel(vm: AppVm) {
+    val log by vm.connLog.collectAsState()
+    Panel(Modifier.fillMaxWidth()) {
+        Text("سجل الاتصال", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text("يسجل متى اتصل التطبيق وانقطع وسبب الخطأ. إن تكرر الانقطاع أرسل لي هذا السجل.", color = Dim, fontSize = 12.sp)
+        if (log.isEmpty()) Text("لا توجد أحداث بعد.", color = Dim, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+        log.take(25).forEach { Text(it, fontSize = 12.sp, modifier = Modifier.padding(top = 3.dp)) }
+        Spacer(Modifier.height(6.dp))
+        OutlinedButton(onClick = { vm.exportConnLog() }) { Text("📤 حفظ السجل في ملف") }
     }
 }
