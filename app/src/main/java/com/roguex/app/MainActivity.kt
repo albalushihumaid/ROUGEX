@@ -14,4 +14,14 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent { RogueApp(vm) }
     }
+
+    override fun onStart() {
+        super.onStart()
+        vm.appVisible(true)
+    }
+
+    override fun onStop() {
+        vm.appVisible(false)
+        super.onStop()
+    }
 }
